@@ -1423,6 +1423,14 @@ def player_state_to_nbt(data: dict) -> dict:
         },
         "bukkit": {"lastKnownName": str(data.get("username", ""))},
     }
+    effects = data.get("active_effects") or []
+    if effects:
+        root["active_effects"] = [{
+            "id": str(e.get("id", "")), "amplifier": NbtByte(int(e.get("amplifier", 0)) & 0xFF),
+            "duration": int(e.get("duration", 0)),
+            "ambient": NbtByte(1 if e.get("ambient") else 0),
+            "show_particles": NbtByte(1 if e.get("show_particles", True) else 0),
+            "show_icon": NbtByte(1 if e.get("show_icon", True) else 0)} for e in effects]
     spawn = data.get("personal_spawn")
     if isinstance(spawn, (list, tuple)) and len(spawn) == 3:
         root["SpawnX"], root["SpawnY"], root["SpawnZ"] = (int(v) for v in spawn)
@@ -1466,6 +1474,11 @@ def player_nbt_to_state(root: dict) -> dict:
         "inventory": {"slots": slots, "ender_chest": ender,
                       "selected_slot": int(root.get("SelectedItemSlot", 0)), "held_slot": 0},
         "personal_spawn": None,
+        "active_effects": [{
+            "id": str(e.get("id", "")), "amplifier": int(e.get("amplifier", 0)) & 0xFF,
+            "duration": int(e.get("duration", 0)), "ambient": bool(e.get("ambient", 0)),
+            "show_particles": bool(e.get("show_particles", 1)), "show_icon": bool(e.get("show_icon", 1))}
+            for e in (root.get("active_effects") or []) if isinstance(e, dict)],
     }
     if all(k in root for k in ("SpawnX", "SpawnY", "SpawnZ")):
         state["personal_spawn"] = [int(root["SpawnX"]), int(root["SpawnY"]), int(root["SpawnZ"])]

@@ -147,27 +147,14 @@ def parse_int_coordinates(tokens: list[str], start: int, base_x: float = 0.0, ba
 
 # --- Effect parsing ---
 
-EFFECT_NAMES = {
-    "speed": 1, "haste": 3, "strength": 5, "jump_boost": 8,
-    "regeneration": 10, "resistance": 11, "fire_resistance": 12,
-    "water_breathing": 13, "invisibility": 14, "slow_falling": 28,
-    "luck": 27, "night_vision": 16, "weakness": 18, "poison": 19,
-    "wither": 20, "slowness": 2, "mining_fatigue": 4,
-    "nausea": 9, "blindness": 15, "hunger": 17, "levitation": 25,
-    "glowing": 24, "absorption": 22, "saturation": 23,
-    "conduit_power": 26, "dolphins_grace": 30, "bad_omen": 31,
-    "hero_of_the_village": 32, "darkness": 33,
-    "wind_charged": 34, "weaving": 35, "oozing": 36,
-    "infested": 37, "raid_omen": 38, "trial_omen": 39,
-}
+# 1.21.1 mob_effect registry ids (see world.effects)
+from world.effects import EFFECT_IDS as EFFECT_NAMES  # noqa: E402
 
 
 def parse_effect_name(raw: str) -> str:
     """Parse and normalize an effect name."""
-    raw = raw.strip().lower().replace(" ", "_")
+    raw = raw.strip().lower().replace(" ", "_").removeprefix("minecraft:")
     if raw not in EFFECT_NAMES:
-        if ":" in raw:
-            return raw
         raise ValueError(f"Unknown effect: {raw}")
     return f"minecraft:{raw}"
 

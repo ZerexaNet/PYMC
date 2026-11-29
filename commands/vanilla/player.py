@@ -19,114 +19,92 @@ def register(manager):
     # --- /effect ---
     from commands.arguments import parse_effect_name, EFFECT_NAMES
 
-    # In-memory active effects per player
-    _active_effects: dict[str, dict[str, dict]] = {}
-
     async def _effect(ctx: CommandContext) -> int:
+        """effect give <targets> <effect> [<seconds>|infinite] [<amplifier>] [<hideParticles>]
+        effect clear [<targets>] [<effect>]   (vanilla syntax)"""
         from network.connection import Connection
+        from world import effects
 
         tokens = ctx.arguments.get("_raw_tokens", [])
         args = tokens[1:] if len(tokens) > 1 else []
-
-        if not args:
-            await ctx.reply("[PyMC] 用法: effect give <目标> <效果> [秒数] [放大器] [是否环境] | effect clear <目标> [效果]")
+        if not args or args[0].lower() not in ("give", "clear"):
+            await ctx.reply("[PyMC] 用法: effect give <目标> <效果> [秒数|infinite] [等级] [隐藏粒子] | effect clear [目标] [效果]")
             return FAILURE
-
         sub = args[0].lower()
 
         if sub == "give":
             if len(args) < 3:
-                await ctx.reply("[PyMC] 用法: effect give <目标> <效果> [秒数] [放大器]")
+                await ctx.reply("[PyMC] 用法: effect give <目标> <效果> [秒数|infinite] [等级] [隐藏粒子]")
                 return FAILURE
-
-            targets = resolve_selector(ctx.server, ctx.sender, args[1])
-            players = [t for t in targets if isinstance(t, Connection)]
-            if not players:
-                await ctx.reply(f"[PyMC] 未找到目标: {args[1]}")
-                return FAILURE
-
             try:
-                effect_name = parse_effect_name(args[2])
+                name = parse_effect_name(args[2]).removeprefix("minecraft:")
             except ValueError as e:
                 await ctx.reply(f"[PyMC] {e}")
                 return FAILURE
-
-            duration = 600
+            duration = 30 * 20                         # vanilla default: 30 seconds
             if len(args) >= 4:
-                try:
-                    duration = int(args[3]) * 20
-                    if duration == 0:
-                        duration = 600
-                except ValueError:
-                    await ctx.reply("[PyMC] 持续时间格式无效")
-                    return FAILURE
-
+                if args[3].lower() == "infinite":
+                    duration = effects.INFINITE
+                else:
+                    try:
+                        seconds = int(args[3])
+                    except ValueError:
+                        await ctx.reply("[PyMC] 持续时间必须是 1-1000000 的整数或 infinite")
+                        return FAILURE
+                    if not 1 <= seconds <= 1000000:
+                        await ctx.reply("[PyMC] 持续时间必须是 1-1000000 的整数或 infinite")
+                        return FAILURE
+                    duration = seconds * 20
             amplifier = 0
             if len(args) >= 5:
                 try:
                     amplifier = int(args[4])
-                    amplifier = max(0, min(255, amplifier))
                 except ValueError:
-                    await ctx.reply("[PyMC] 放大器格式无效")
+                    amplifier = -1
+                if not 0 <= amplifier <= 255:
+                    await ctx.reply("[PyMC] 等级必须是 0-255 的整数")
                     return FAILURE
+            hide_particles = len(args) >= 6 and args[5].lower() in ("true", "1")
+            if name in effects.INSTANT and duration != effects.INFINITE:
+                duration = 1
 
-            ambient = False
-            if len(args) >= 6:
-                ambient = args[5].lower() in ("true", "1", "yes")
-
-            for player in players:
-                if player.username not in _active_effects:
-                    _active_effects[player.username] = {}
-                _active_effects[player.username][effect_name] = {
-                    "amplifier": amplifier,
-                    "duration": duration,
-                    "ambient": ambient,
-                    "effect_id": EFFECT_NAMES.get(effect_name, 0),
-                }
-
-            names = ", ".join(p.username for p in players)
-            await ctx.reply(f"[PyMC] 已给予 {names} {effect_name} 效果 (等级 {amplifier + 1}, {duration // 20}秒)")
-            return SUCCESS
-
-        elif sub == "clear":
-            if len(args) < 2:
-                await ctx.reply("[PyMC] 用法: effect clear <目标> [效果]")
-                return FAILURE
-
-            targets = resolve_selector(ctx.server, ctx.sender, args[1])
-            players = [t for t in targets if isinstance(t, Connection)]
+            players = [t for t in resolve_selector(ctx.server, ctx.sender, args[1]) if isinstance(t, Connection)]
             if not players:
                 await ctx.reply(f"[PyMC] 未找到目标: {args[1]}")
                 return FAILURE
-
-            effect_to_clear = None
-            if len(args) >= 3:
-                try:
-                    effect_to_clear = parse_effect_name(args[2])
-                except ValueError:
-                    await ctx.reply(f"[PyMC] 未知效果: {args[2]}")
-                    return FAILURE
-
-            total_cleared = 0
+            applied = 0
             for player in players:
-                if player.username in _active_effects:
-                    if effect_to_clear:
-                        if effect_to_clear in _active_effects[player.username]:
-                            del _active_effects[player.username][effect_to_clear]
-                            total_cleared += 1
-                    else:
-                        total_cleared += len(_active_effects[player.username])
-                        _active_effects[player.username] = {}
-
+                if await effects.give(player, name, duration, amplifier, ctx.server,
+                                      particles=not hide_particles):
+                    applied += 1
+            if not applied:
+                await ctx.reply("[PyMC] 无法应用效果 (目标已有更强的效果)")
+                return FAILURE
             names = ", ".join(p.username for p in players)
-            if effect_to_clear:
-                await ctx.reply(f"[PyMC] 已清除 {names} 的 {effect_to_clear} 效果")
-            else:
-                await ctx.reply(f"[PyMC] 已清除 {names} 的所有效果 (共 {total_cleared} 个)")
+            await ctx.reply(f"[PyMC] 已给予 {names} {name} 效果 (等级 {amplifier + 1})")
             return SUCCESS
 
-        await ctx.reply("[PyMC] 用法: effect <give|clear> ...")
-        return FAILURE
+        # clear
+        target = args[1] if len(args) >= 2 else "@s"
+        players = [t for t in resolve_selector(ctx.server, ctx.sender, target) if isinstance(t, Connection)]
+        if not players:
+            await ctx.reply(f"[PyMC] 未找到目标: {target}")
+            return FAILURE
+        name = None
+        if len(args) >= 3:
+            try:
+                name = parse_effect_name(args[2]).removeprefix("minecraft:")
+            except ValueError as e:
+                await ctx.reply(f"[PyMC] {e}")
+                return FAILURE
+        cleared = 0
+        for player in players:
+            cleared += int(await effects.remove(player, name)) if name else await effects.clear(player)
+        if not cleared:
+            await ctx.reply("[PyMC] 目标没有可移除的效果")
+            return FAILURE
+        await ctx.reply(f"[PyMC] 已移除 {cleared} 个效果")
+        return SUCCESS
 
     def _effect_suggest(ctx: CommandContext) -> list[str]:
         tokens = ctx.input_string.split()

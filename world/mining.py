@@ -60,7 +60,10 @@ def _tool_speed(block_name: str, block: dict, kind: str | None, tier: float) -> 
     return tier if right else 1.0
 
 
-def destroy_progress(block_name: str, held=None, haste_level: int = 0) -> float:
+FATIGUE = (1.0, 0.3, 0.09, 0.0027, 0.00081)     # vanilla: by mining fatigue level
+
+
+def destroy_progress(block_name: str, held=None, haste_level: int = 0, fatigue_level: int = 0) -> float:
     """Fraction of the block broken per tick (>= 1 means instant); 0 for unbreakable blocks."""
     block = _block_data().get(block_name)
     if block is None:
@@ -80,6 +83,8 @@ def destroy_progress(block_name: str, held=None, haste_level: int = 0) -> float:
             speed += efficiency * efficiency + 1
     if haste_level > 0:
         speed *= 1.0 + 0.2 * haste_level
+    if fatigue_level > 0:
+        speed *= FATIGUE[min(fatigue_level, 4)]
     harvest = block.get("harvestTools")
     can_harvest = not harvest
     if not can_harvest and item_id is not None:

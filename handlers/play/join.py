@@ -75,6 +75,8 @@ def _restore_player_state(conn: Connection, server, player_state: dict | None):
         conn.fire_ticks = int(player_state.get("fire_ticks", 0))
         conn.freeze_ticks = int(player_state.get("freeze_ticks", 0))
         conn.flying = bool(player_state.get("flying", False))
+        from world.effects import from_save
+        from_save(conn, player_state.get("active_effects"))
         slot = int(player_state.get("selected_slot", 0))
         conn.selected_hotbar_slot = slot if 0 <= slot < 9 else 0
         personal_spawn = player_state.get("personal_spawn")
@@ -144,6 +146,10 @@ async def send_join_game(conn: Connection, server):
         await send_op_level(conn, server)
         from commands.brigadier import send_commands
         await send_commands(conn, server)
+
+    # --- 1a. active status effects from the save ---
+    from world.effects import send_all as send_effects
+    await send_effects(conn)
 
     # --- 1b. 进度 (1.12+ advancements): the tree and this player's progress ---
     from world.advancements import on_join as send_advancements
@@ -542,6 +548,8 @@ DAMAGE_SOURCES = {
     "闪电": ("minecraft:lightning_bolt", "death.attack.lightningBolt"),
     "爆炸": ("minecraft:explosion", "death.attack.explosion"),
     "魔法": ("minecraft:magic", "death.attack.magic"),
+    "中毒": ("minecraft:magic", "death.attack.magic"),       # poison is magic damage
+    "凋零": ("minecraft:wither", "death.attack.wither"),
     "kill": ("minecraft:generic_kill", "death.attack.genericKill"),
     "generic": ("minecraft:generic", "death.attack.generic"),
 }
@@ -649,6 +657,8 @@ async def _damage_player(conn: Connection, amount: float, reason: str, server):
         amount = final_player_damage(amount, reason, armor_items, difficulty, from_mob,
                                      projectile=damage_type == "minecraft:arrow",
                                      explosion=reason == "爆炸")
+        from world.effects import damage_taken
+        amount = damage_taken(conn, amount, reason)     # fire resistance, resistance
         amount, last_hurt, reset = damage_after_invulnerability(
             amount, conn.damage_cooldown_ticks, getattr(conn, "last_hurt_amount", 0.0))
         if amount <= 0:
@@ -674,6 +684,8 @@ async def _kill_player(conn: Connection, server, death_message):
     conn.health = 0.0
     conn._dead = True
     conn.fire_ticks = 0
+    from world.effects import clear as clear_effects
+    await clear_effects(conn)                       # vanilla removes every effect on death
 
     if not server.gamerules.get("keepInventory", False):
         await _drop_player_inventory(conn, server)
@@ -842,8 +854,10 @@ async def _update_player_motion_state(conn: Connection, new_y: float, new_on_gro
 
     if (not previous_on_ground) and new_on_ground:
         fall_distance = conn.fall_start_y - new_y
-        if fall_distance > 3.0:
-            await _damage_player(conn, max(0.0, fall_distance - 3.0), "摔落", server)
+        from world.effects import fall_damage
+        damage = fall_damage(conn, fall_distance)        # slow falling, jump boost
+        if damage > 0:
+            await _damage_player(conn, damage, "摔落", server)
         conn.fall_start_y = new_y
 
     if new_on_ground:
@@ -897,7 +911,8 @@ async def _tick_damage_effects(conn: Connection, server, tick_count: int):
     if _is_suffocating_block(foot_block) or _is_suffocating_block(head_block):
         await _damage_player(conn, 1.0, "窒息", server)
 
-    if head_block in {WATER, WATER_CAULDRON}:
+    from world.effects import breathes_underwater
+    if head_block in {WATER, WATER_CAULDRON} and not breathes_underwater(conn):
         conn.air_supply = max(0, conn.air_supply - 1)
         if conn.air_supply == 0 and tick_count % 20 == 0:
             await _damage_player(conn, 2.0, "溺水", server)

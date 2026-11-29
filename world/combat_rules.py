@@ -41,9 +41,11 @@ def attack_strength(item_id: str | None, ticks_since_swing: float) -> float:
     return max(0.0, min(1.0, (ticks_since_swing + 0.5) / period))
 
 
-def melee_damage(item_id: str | None, enchant_bonus: float, strength: float, critical: bool) -> float:
-    """Player.attack(): base*(0.2+0.8*s^2) + enchant*s, crits x1.5."""
-    base = ATTACK_DAMAGE.get(item_id or "", FIST_DAMAGE)
+def melee_damage(item_id: str | None, enchant_bonus: float, strength: float, critical: bool,
+                 attribute_bonus: float = 0.0) -> float:
+    """Player.attack(): base*(0.2+0.8*s^2) + enchant*s, crits x1.5.
+    attribute_bonus changes the attack damage attribute (strength +3, weakness -4 per level)."""
+    base = max(0.0, ATTACK_DAMAGE.get(item_id or "", FIST_DAMAGE) + attribute_bonus)
     damage = base * (0.2 + strength * strength * 0.8)
     if critical:
         damage *= 1.5
@@ -67,7 +69,7 @@ for _material, (_points, _toughness) in _ARMOR_MATERIALS.items():
         ARMOR[f"minecraft:{_material}_{_piece}"] = (_value, _toughness)
 
 # damage types (PyMC reasons) that ignore armor: #minecraft:bypasses_armor
-BYPASSES_ARMOR = {"摔落", "窒息", "溺水", "燃烧", "冰冻", "饥饿", "虚空", "凋零", "魔法", "kill"}
+BYPASSES_ARMOR = {"摔落", "窒息", "溺水", "燃烧", "冰冻", "饥饿", "虚空", "凋零", "魔法", "中毒", "kill"}
 FIRE_REASONS = {"火焰", "燃烧", "岩浆", "高温地面"}
 FALL_REASONS = {"摔落"}
 

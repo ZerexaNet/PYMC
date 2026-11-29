@@ -343,6 +343,7 @@ class MinecraftServer:
 
     def save_player_state(self, conn: Connection):
         """保存单个玩家存档。"""
+        from world.effects import to_save as effects_to_save
         if not conn.username:
             return
 
@@ -376,6 +377,7 @@ class MinecraftServer:
             "flying": bool(getattr(conn, "flying", False)),
             "selected_slot": int(getattr(conn, "selected_hotbar_slot", 0)),
             "personal_spawn": list(conn.personal_spawn) if conn.personal_spawn is not None else None,
+            "active_effects": effects_to_save(conn),
         }
 
         # 保存物品栏数据
@@ -1417,6 +1419,10 @@ class MinecraftServer:
             if conn.y < -128:
                 await _damage_player(conn, 4.0, "虚空", self)
 
+            from world.effects import tick as tick_effects
+            await tick_effects(conn, self, tick_count)
+            if getattr(conn, "_dead", False):
+                continue
             await _tick_damage_effects(conn, self, tick_count)
 
             if tick_count % 20 == 0:

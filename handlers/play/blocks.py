@@ -259,7 +259,9 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
     from world.mining import destroy_progress, finish_allowed
     inv = getattr(conn, "inventory_obj", None)
     held = inv.get_held_item_from_slot(conn.selected_hotbar_slot) if inv is not None else None
-    progress = 1.0 if conn.gamemode == "creative" else destroy_progress(block_name, held)
+    from world.effects import level as effect_level
+    progress = 1.0 if conn.gamemode == "creative" else destroy_progress(
+        block_name, held, effect_level(conn, "haste"), effect_level(conn, "mining_fatigue"))
     now = _time.monotonic()
     if status == 0:
         conn._dig_start = ((x, y, z), now)

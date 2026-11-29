@@ -73,7 +73,9 @@ def get_attack_damage(conn: Connection, strength: float = 1.0, critical: bool = 
     from world.item_properties import sharpness_damage_bonus
     held = _held_item(conn)
     bonus = sharpness_damage_bonus(held) if held is not None else 0.0
-    return melee_damage(held.item_id if held is not None else None, bonus, strength, critical)
+    from world.effects import attack_bonus
+    return melee_damage(held.item_id if held is not None else None, bonus, strength, critical,
+                        attack_bonus(conn))
 
 
 def _attack_strength_and_crit(conn: Connection) -> tuple[float, bool]:
