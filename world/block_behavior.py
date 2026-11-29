@@ -713,6 +713,14 @@ class ContainerManager:
         if container is not None:
             container.viewers.clear()
 
+    def take_contents(self, x: int, y: int, z: int) -> list:
+        """Remove the container at a position and return its non-empty stacks (to drop them)."""
+        container = self.containers.pop((x, y, z), None)
+        if container is None:
+            return []
+        container.viewers.clear()
+        return [stack for stack in container.items if stack is not None and not stack.is_empty]
+
     def get_or_create(self, x: int, y: int, z: int,
                        container_type: str = "chest") -> ContainerData:
         """Get existing container or create a new one."""

@@ -468,17 +468,22 @@ class NativeRedstoneEngine(RedstoneEngine):
                     continue
                 if not (box[0] <= entity.x < box[3] and box[1] <= entity.y < box[4] and box[2] <= entity.z < box[5]):
                     continue
-                item_name = getattr(entity, "item_name", None) or entity.metadata.get("item_name")
                 remaining = int(getattr(entity, "count", entity.metadata.get("count", 1)))
-                max_size = ItemStack(item_name, 1).max_stack_size
+                if hasattr(entity, "as_stack"):
+                    template = entity.as_stack(1)
+                else:
+                    template = ItemStack(entity.metadata.get("item_name"), 1)
+                max_size = template.max_stack_size
                 for index, stack in enumerate(container.items):
                     if remaining <= 0:
                         break
                     if stack is None or stack.is_empty:
                         put = min(remaining, max_size)
-                        container.items[index] = ItemStack(item_name, put)
+                        new_stack = template.copy()
+                        new_stack.count = put
+                        container.items[index] = new_stack
                         remaining -= put
-                    elif stack.item_id == item_name and not stack.nbt and stack.count < max_size:
+                    elif stack.can_stack_with(template) and stack.count < max_size:
                         put = min(remaining, max_size - stack.count)
                         stack.count += put
                         remaining -= put
@@ -635,7 +640,7 @@ class NativeRedstoneEngine(RedstoneEngine):
         for index, stack in enumerate(container.items):
             if stack is None or stack.is_empty:
                 continue
-            item_name = stack.item_id
+            item_name, damage, nbt = stack.item_id, stack.damage, stack.nbt
             stack.count -= 1
             if stack.count <= 0:
                 container.items[index] = None
@@ -643,7 +648,7 @@ class NativeRedstoneEngine(RedstoneEngine):
             manager = getattr(self.server, "entity_manager", None)
             if manager is not None:
                 entity = manager.create_item(x + 0.5 + dx * 0.7, y + 0.5 + dy * 0.7 - 0.15, z + 0.5 + dz * 0.7,
-                                             item_name=item_name, count=1)
+                                             item_name=item_name, count=1, damage=damage, nbt=nbt)
                 entity.vx, entity.vy, entity.vz = dx * 0.2, 0.1 + dy * 0.2, dz * 0.2
                 self.pending_effects.append(("entity_spawn", {"entity_id": entity.entity_id}))
             self.pending_effects.append(("sound", {"pos": (x, y, z), "sound": "minecraft:block.dispenser.dispense"}))

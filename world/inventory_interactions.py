@@ -384,6 +384,8 @@ async def _drop_stack(conn, server, stack, count: int) -> int:
             getattr(conn, 'z', 0.0) + 0.5,
             item_name=stack.item_id,
             count=count,
+            damage=stack.damage,
+            nbt=stack.nbt,
         )
         yaw = math.radians(getattr(conn, 'yaw', 0.0))
         entity.vx = -math.sin(yaw) * 0.25

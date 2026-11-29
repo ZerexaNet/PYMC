@@ -244,6 +244,7 @@ async def explode(server, x: float, y: float, z: float, power: float = 4.0,
     dirty: set = set()
     changes = []
     drops = []
+    contents = []
     destroyed = []
     for (bx, by, bz), state, name, block_drops, fuse in blocks:
         if _get_block_from_cache(server, cache, bx, by, bz) != state:
@@ -254,6 +255,11 @@ async def explode(server, x: float, y: float, z: float, power: float = 4.0,
             server.entity_manager.create_tnt(bx + 0.5, by, bz + 0.5, fuse=fuse)
         else:
             drops.extend((bx, by, bz, item_id, count) for item_id, count in block_drops)
+        # a container's items drop too (vanilla Containers.dropContents), whole stacks
+        # with their durability and components, not merged with the other drops
+        from .block_behavior import container_manager
+        for stack in container_manager.take_contents(bx, by, bz):
+            contents.append((bx, by, bz, stack))
         if _set_block_in_cache(server, cache, dirty, bx, by, bz, 0):
             changes.append((bx, by, bz, 0))
     _save_dirty_chunks(server, cache, dirty)   # also notifies the redstone engine
@@ -271,6 +277,13 @@ async def explode(server, x: float, y: float, z: float, power: float = 4.0,
     rng = random.Random()
     for bx, by, bz, item_id, count in merged:
         item = server.entity_manager.create_item(bx + 0.5, by + 0.25, bz + 0.5, item_id, count)
+        item.vx, item.vy, item.vz = rng.uniform(-0.1, 0.1), 0.2, rng.uniform(-0.1, 0.1)
+        item.pickup_delay = 10
+        await broadcast_entity_spawn(server, item)
+
+    for bx, by, bz, stack in contents:
+        item = server.entity_manager.create_item(bx + 0.5, by + 0.25, bz + 0.5, stack.item_id,
+                                                 stack.count, stack.damage, stack.nbt)
         item.vx, item.vy, item.vz = rng.uniform(-0.1, 0.1), 0.2, rng.uniform(-0.1, 0.1)
         item.pickup_delay = 10
         await broadcast_entity_spawn(server, item)

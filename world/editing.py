@@ -139,7 +139,21 @@ def _set_block_in_cache(
     chunk_blocks[y_index][local_z][local_x] = int(block_state)
     dirty_chunks.add((chunk_x, chunk_z))
     chunk_cache.setdefault(_CHANGES, []).append((x, y, z, old, int(block_state)))
+    _forget_replaced_container(x, y, z, old, int(block_state))
     return True
+
+
+def _forget_replaced_container(x: int, y: int, z: int, old: int, new: int):
+    """A container block replaced by another block loses its inventory (as /setblock does
+    in vanilla); without this the old items reappear in the next chest placed there."""
+    from .block_behavior import container_manager
+    if container_manager.get_container(x, y, z) is None:
+        return
+    from .chunk_io import STATE_ID_TO_BLOCK
+    old_name = STATE_ID_TO_BLOCK.get(old, ("",))[0]
+    new_name = STATE_ID_TO_BLOCK.get(new, ("",))[0]
+    if old_name != new_name:
+        container_manager.remove_container(x, y, z)
 
 
 def _get_block_from_cache(

@@ -1,3 +1,4 @@
+import copy
 import math
 import random
 import time
@@ -155,12 +156,23 @@ class ItemEntity(Entity):
     pickup_delay: int = 20
 
     def __init__(self, entity_id: int, x: float, y: float, z: float,
-                 item_name: str = "minecraft:stone", count: int = 1):
+                 item_name: str = "minecraft:stone", count: int = 1,
+                 damage: int = 0, nbt: dict | None = None):
         super().__init__(entity_id=entity_id, kind="item", x=x, y=y, z=z)
         self.item_name = item_name
         self.count = count
+        # durability and components (enchantments, name, ...) travel with the item
+        self.damage = int(damage or 0)
+        self.nbt = copy.deepcopy(nbt) if nbt else {}
         self.pickup_delay = 20
         self.metadata = {"item_name": item_name, "count": count}
+
+    def as_stack(self, count: int | None = None):
+        """The item stack this entity carries (a fresh copy)."""
+        from .inventory import ItemStack
+        n = int(self.metadata.get("count", self.count)) if count is None else count
+        return ItemStack(self.metadata.get("item_name", self.item_name), n, self.damage,
+                         copy.deepcopy(self.nbt) if self.nbt else {})
 
     def tick(self, server):
         super().tick(server)
@@ -560,8 +572,9 @@ class EntityManager:
             self.native_ai = None
 
     def create_item(self, x: float, y: float, z: float,
-                    item_name: str = "minecraft:stone", count: int = 1) -> ItemEntity:
-        entity = ItemEntity(self.server.get_next_entity_id(), x, y, z, item_name, count)
+                    item_name: str = "minecraft:stone", count: int = 1,
+                    damage: int = 0, nbt: dict | None = None) -> ItemEntity:
+        entity = ItemEntity(self.server.get_next_entity_id(), x, y, z, item_name, count, damage, nbt)
         self.add_entity(entity)
         return entity
 

@@ -17,6 +17,7 @@ Slot layout (Java Edition 1.21.1):
   45:    Crafting result (client-side only)
 """
 
+import copy
 import logging
 
 from protocol.data_types import (
@@ -189,7 +190,7 @@ class ItemStack:
 
     def copy(self) -> 'ItemStack':
         """Create a deep copy of this item stack."""
-        return ItemStack(self.item_id, self.count, self.damage, dict(self.nbt) if self.nbt else {})
+        return ItemStack(self.item_id, self.count, self.damage, copy.deepcopy(self.nbt) if self.nbt else {})
 
     def to_dict(self) -> dict:
         """Serialize to a dictionary for storage."""
@@ -330,7 +331,7 @@ class PlayerInventory:
             if self.slots[i] is None or self.slots[i].is_empty:
                 add = min(max_stack, remaining)
                 self.slots[i] = ItemStack(item.item_id, add, item.damage,
-                                          dict(item.nbt) if item.nbt else {})
+                                          copy.deepcopy(item.nbt) if item.nbt else {})
                 remaining -= add
                 if remaining <= 0:
                     self.state_id += 1

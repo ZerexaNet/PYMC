@@ -297,7 +297,7 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
                 if item is not None and not item.is_empty:
                     entity = server.entity_manager.create_item(
                         x + 0.5, y + 0.5, z + 0.5,
-                        item_name=item.item_id, count=item.count
+                        item_name=item.item_id, count=item.count, damage=item.damage, nbt=item.nbt
                     )
                     entity.vx = ((x * 734287 + z * 912931) % 100 - 50) / 2500.0
                     entity.vy = 0.12
@@ -351,7 +351,7 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
                     continue
                 entity = server.entity_manager.create_item(
                     x + 0.5, y + 0.5, z + 0.5,
-                    item_name=drop.item_id, count=drop.count
+                    item_name=drop.item_id, count=drop.count, damage=drop.damage, nbt=drop.nbt
                 )
                 entity.vx = ((x * 734287 + z * 912931) % 100 - 50) / 2500.0
                 entity.vy = 0.12
@@ -461,7 +461,7 @@ def _drop_held_item(conn: Connection, server, whole_stack: bool = True):
     async def _do_drop():
         entity = server.entity_manager.create_item(
             conn.x, conn.y + 1.3, conn.z,
-            item_name=held.item_id, count=count
+            item_name=held.item_id, count=count, damage=held.damage, nbt=held.nbt
         )
         # 朝视线方向抛出
         yaw = math.radians(conn.yaw)
