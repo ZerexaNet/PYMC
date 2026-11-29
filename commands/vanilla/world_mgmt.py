@@ -483,6 +483,13 @@ def register(manager):
             await ctx.reply("[PyMC] 用法: function <函数名>")
             return FAILURE
 
+        # a resource location (vanilla: namespace [a-z0-9_.-], path [a-z0-9_.-/]); no ".."
+        # segments or absolute paths, which would read files outside the datapacks
+        import re
+        if (not re.fullmatch(r"(?:[a-z0-9_.-]+:)?[a-z0-9_.\-/]+", args[0])
+                or any(part in ("", ".", "..") for part in args[0].replace(":", "/").split("/"))):
+            await ctx.reply(f"[PyMC] 无效的函数名: {args[0]}")
+            return FAILURE
         function_name = args[0].replace(":", "/")
 
         search_paths = [

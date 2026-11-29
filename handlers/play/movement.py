@@ -206,8 +206,33 @@ def _handle_held_item_slot(conn: Connection, payload: bytes):
         conn.selected_hotbar_slot = slot
 
 
+CONTAINER_RANGE_SQUARED = 64.0   # vanilla stillValid: 8 blocks from the block's centre
+
+
+async def _check_open_container(conn: Connection, server):
+    """Close a block's window when the player walks more than 8 blocks away (vanilla)."""
+    pos = getattr(conn, "_open_container_pos", None)
+    window = getattr(conn, "_open_window_id", None)
+    if pos is None or window is None:
+        return
+    dx = conn.x - (pos[0] + 0.5)
+    dy = conn.y - (pos[1] + 0.5)
+    dz = conn.z - (pos[2] + 0.5)
+    if dx * dx + dy * dy + dz * dz <= CONTAINER_RANGE_SQUARED:
+        return
+    from protocol.data_types import write_ubyte, write_varint
+    from protocol.packet_map import get_clientbound_packet
+    pid = get_clientbound_packet(conn.protocol_version, "close_window")
+    if pid is not None:
+        body = write_varint(window) if conn.protocol_version >= 768 else write_ubyte(window & 0xFF)
+        await conn.send_packet(pid, body)
+    from handlers.play import _handle_close_container
+    await _handle_close_container(conn, write_varint(window), server)
+
+
 async def _notify_block_inside(conn: Connection, server):
     """Pressure plates and similar: tell the redstone engine which block the player stands in."""
+    await _check_open_container(conn, server)
     engine = getattr(server, "redstone_engine", None)
     if engine is None or getattr(conn, "gamemode", "") == "spectator":
         return

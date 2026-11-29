@@ -109,6 +109,33 @@ class MovementTests(unittest.TestCase):
         self.assertEqual(conn.x, 0.0)
 
 
+class ContainerRangeTests(unittest.TestCase):
+
+    def _conn(self, x):
+        conn = _Conn()
+        conn.protocol_version, conn.entity_id = 767, 7
+        conn.x, conn.y, conn.z = x, 64.0, 0.5
+        conn._open_container_pos = (0, 64, 0)
+        conn._open_window_id = 3
+        conn._open_container_type = "block"
+        return conn
+
+    def test_walking_away_closes_the_window(self):
+        from handlers.play.movement import _check_open_container
+        conn = self._conn(20.0)
+        asyncio.run(_check_open_container(conn, server=None))
+        self.assertEqual(conn.sent, [0x12])
+        self.assertIsNone(conn._open_window_id)
+        self.assertIsNone(conn._open_container_pos)
+
+    def test_nearby_keeps_it_open(self):
+        from handlers.play.movement import _check_open_container
+        conn = self._conn(5.0)
+        asyncio.run(_check_open_container(conn, server=None))
+        self.assertEqual(conn.sent, [])
+        self.assertEqual(conn._open_window_id, 3)
+
+
 class ChatCommandTests(unittest.TestCase):
 
     def test_overlong_command_kicks(self):

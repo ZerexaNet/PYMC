@@ -79,7 +79,8 @@ def _handle_plugin_message(conn: Connection, payload: bytes) -> None:
     try:
         channel, offset = read_string(payload, 0)
         if channel == "minecraft:brand":
-            conn.client_brand, _ = read_string(payload, offset)
+            brand, _ = read_string(payload, offset)
+            conn.client_brand = brand[:32767]     # a protocol string is at most 32767 chars
     except (IndexError, ValueError, UnicodeDecodeError):
         pass
 
