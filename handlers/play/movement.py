@@ -28,6 +28,44 @@ from network.connection import Connection
 logger = logging.getLogger("PyMC.移动")
 
 
+# Vanilla limits for movement packets: positions outside these, or not finite, kick
+# the player ("Illegal position"); a move of more than 10 blocks in one packet is
+# refused and the player is put back ("moved too quickly").
+MAX_HORIZONTAL = 3.0e7
+MAX_VERTICAL = 2.0e7
+MAX_MOVE_SQUARED = 100.0
+
+
+def _valid_position(x: float, y: float, z: float) -> bool:
+    import math
+    return (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)
+            and abs(x) <= MAX_HORIZONTAL and abs(z) <= MAX_HORIZONTAL and abs(y) <= MAX_VERTICAL)
+
+
+def _valid_rotation(yaw: float, pitch: float) -> bool:
+    import math
+    return math.isfinite(yaw) and math.isfinite(pitch)
+
+
+async def _kick_invalid_movement(conn: Connection):
+    from protocol.text import translate
+    logger.warning(f"{conn.username} sent an invalid movement packet")
+    await conn.disconnect(translate("multiplayer.disconnect.invalid_player_movement"))
+
+
+async def _moved_too_quickly(conn: Connection, x: float, y: float, z: float) -> bool:
+    """True (and the player is put back) when one packet moves the player too far."""
+    if getattr(conn, "gamemode", "") == "spectator":
+        return False
+    dx, dy, dz = x - conn.x, y - conn.y, z - conn.z
+    if dx * dx + dy * dy + dz * dz <= MAX_MOVE_SQUARED:
+        return False
+    logger.warning(f"{conn.username} moved too quickly! {dx:.3f},{dy:.3f},{dz:.3f}")
+    from handlers.play.join import _send_synchronize_position
+    await _send_synchronize_position(conn)
+    return True
+
+
 def _handle_confirm_teleportation(conn: Connection, payload: bytes):
     """处理 Confirm Teleportation (0x00)。"""
     teleport_id, _ = read_varint(payload, 0)
@@ -77,6 +115,11 @@ async def _handle_player_position(conn: Connection, payload: bytes, server):
     y, offset = read_double(payload, offset)
     z, offset = read_double(payload, offset)
     on_ground, offset = _read_movement_on_ground(payload, offset)
+    if not _valid_position(x, y, z):
+        await _kick_invalid_movement(conn)
+        return
+    if await _moved_too_quickly(conn, x, y, z):
+        return
 
     from handlers.play.join import _update_player_motion_state
     await _update_player_motion_state(conn, y, on_ground, server)
@@ -103,6 +146,11 @@ async def _handle_player_position_rotation(conn: Connection, payload: bytes,
     yaw, offset = read_float(payload, offset)
     pitch, offset = read_float(payload, offset)
     on_ground, offset = _read_movement_on_ground(payload, offset)
+    if not _valid_position(x, y, z) or not _valid_rotation(yaw, pitch):
+        await _kick_invalid_movement(conn)
+        return
+    if await _moved_too_quickly(conn, x, y, z):
+        return
 
     from handlers.play.join import _update_player_motion_state
     await _update_player_motion_state(conn, y, on_ground, server)
@@ -127,6 +175,9 @@ async def _handle_player_rotation(conn: Connection, payload: bytes, server):
     yaw, offset = read_float(payload, offset)
     pitch, offset = read_float(payload, offset)
     on_ground, offset = _read_movement_on_ground(payload, offset)
+    if not _valid_rotation(yaw, pitch):
+        await _kick_invalid_movement(conn)
+        return
 
     from handlers.play.join import _update_player_motion_state
     await _update_player_motion_state(conn, conn.y, on_ground, server)

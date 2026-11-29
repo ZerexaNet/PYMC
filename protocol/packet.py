@@ -6,6 +6,9 @@
 import zlib
 from .data_types import write_varint, read_varint, read_varint_async
 
+MAX_PACKET_LENGTH = 2 * 1024 * 1024          # bytes on the wire (2^21, vanilla)
+MAX_DECOMPRESSED_LENGTH = 8 * 1024 * 1024    # declared uncompressed length (2^23, vanilla)
+
 
 def pack_packet(packet_id: int, payload: bytes, compression_threshold: int = -1) -> bytes:
     """
@@ -59,7 +62,7 @@ async def read_packet_async(reader, compression_threshold: int = -1) -> tuple[in
         raise ValueError(f"无效的数据包长度: {packet_length}")
 
     # 限制最大数据包大小 (2MB)
-    if packet_length > 2 * 1024 * 1024:
+    if packet_length > MAX_PACKET_LENGTH:
         raise ValueError(f"数据包过大: {packet_length} 字节")
 
     # 读取完整数据包内容
@@ -81,8 +84,15 @@ async def read_packet_async(reader, compression_threshold: int = -1) -> tuple[in
             payload = remaining[poffset:]
             return packet_id, payload
         else:
-            # 解压缩
-            decompressed = zlib.decompress(remaining)
+            # 解压缩: 先检查声明的长度 (原版: 不小于阈值, 不超过 8 MiB), 再只解压到
+            # 该长度为止, 否则一个 2 MB 的压缩包可以解压出约 2 GB (解压炸弹)
+            if data_length < compression_threshold or data_length > MAX_DECOMPRESSED_LENGTH:
+                raise ValueError(f"无效的压缩数据长度: {data_length}")
+            inflater = zlib.decompressobj()
+            try:
+                decompressed = inflater.decompress(remaining, data_length + 1)
+            except zlib.error as e:
+                raise ValueError(f"压缩数据损坏: {e}") from None
             if len(decompressed) != data_length:
                 raise ValueError(
                     f"解压后数据长度不匹配: 期望 {data_length}, 实际 {len(decompressed)}"

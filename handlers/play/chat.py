@@ -124,6 +124,10 @@ async def _handle_chat_command(conn: Connection, payload: bytes, server):
     from protocol.data_types import read_string
     offset = 0
     command, offset = read_string(payload, offset)
+    if len(command) > MAX_CHAT_LENGTH or not _is_legal_chat(command):
+        from protocol.text import translate
+        await conn.disconnect(translate("multiplayer.disconnect.illegal_characters"))
+        return
 
     # Plugin hook: allow plugins to intercept commands
     from plugins.bridge import hook_player_command

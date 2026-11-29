@@ -244,6 +244,7 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
         return
     if status not in (0, 2):
         if status == 1:
+            conn._dig_start = None
             await _acknowledge_block_change(conn, sequence)
         return
 
@@ -251,10 +252,23 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
     block_name, _ = STATE_ID_TO_BLOCK.get(current or 0, ("minecraft:air", {}))
     hardness = get_block_hardness(block_name)
 
-    # 创造模式和瞬间破坏的方块 (硬度 0: 花草、火把等) 只会收到 "开始挖掘";
-    # 其余方块在 "完成挖掘" 时破坏。
-    instant = conn.gamemode == "creative" or hardness == 0
-    should_break = (status == 2) or (status == 0 and instant)
+    # 原版挖掘速度 (world.mining): 每刻进度 >= 1 的方块 (创造模式、硬度 0、效率+急迫
+    # 秒挖等) 只会收到 "开始挖掘", 在开始时就破坏; 其余方块在 "完成挖掘" 时破坏, 但要
+    # 求实际挖掘时间够长 (进度 x (刻数 + 1) >= 0.7, 与原版一致), 防止秒挖作弊。
+    import time as _time
+    from world.mining import destroy_progress, finish_allowed
+    inv = getattr(conn, "inventory_obj", None)
+    held = inv.get_held_item_from_slot(conn.selected_hotbar_slot) if inv is not None else None
+    progress = 1.0 if conn.gamemode == "creative" else destroy_progress(block_name, held)
+    now = _time.monotonic()
+    if status == 0:
+        conn._dig_start = ((x, y, z), now)
+        should_break = progress >= 1.0
+    else:
+        start = getattr(conn, "_dig_start", None)
+        should_break = (start is not None and start[0] == (x, y, z)
+                        and finish_allowed(progress, now - start[1]))
+        conn._dig_start = None
 
     if (not should_break or current is None or current == AIR
             or conn.gamemode in ("adventure", "spectator")

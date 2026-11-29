@@ -64,8 +64,11 @@ def get_enchantment_level(item, name: str) -> int:
     """读取物品附魔等级, 无该附魔返回 0。"""
     if item is None:
         return 0
-    enchantments = item.nbt.get("enchantments", {})
-    return int(enchantments.get(name, 0))
+    enchantments = item.nbt.get("enchantments", {}) or {}
+    short = name.removeprefix("minecraft:")
+    # stored as "sharpness" by the enchanting table and commands, "minecraft:sharpness"
+    # by some older saves: accept both
+    return int(max(enchantments.get(short, 0) or 0, enchantments.get("minecraft:" + short, 0) or 0))
 
 
 def add_enchantment(item, name: str, level: int):
