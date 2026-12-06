@@ -37,3 +37,4 @@ native/pymc_vanilla.dll
 /world/level.dat_new
 /world/session.lock
 /world/containers.json
+/.commandcode
