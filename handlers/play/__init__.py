@@ -310,7 +310,9 @@ async def handle_play(conn: Connection, packet_id: int, payload: bytes,
     elif name == "player_abilities":
         _handle_player_abilities(conn, payload)
     elif name == "use_item":
-        pass  # TODO: item use in air (eating, bows, ...)
+        from handlers.play.effects import handle_use_item
+        await handle_use_item(conn, payload, server)
+        # TODO: 其余空中用物品 (进食, 弓, ...)
 
 
 async def _handle_client_command(conn: Connection, payload: bytes, server):
