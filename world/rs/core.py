@@ -286,6 +286,22 @@ class Level:
     def update_neighbors_at(self, pos, source_block: str):
         for direction in UPDATE_ORDER:
             self.neighbor_changed(rel(pos, direction), source_block, pos)
+        from .. import tech_features
+        if not tech_features.enabled("bud-switch") and not getattr(self, "_bud_recheck", False):
+            # 关闭 BUD: 周围活塞在任何邻近更新时都重新检查充能状态,
+            # 不再能靠准连接"憋"住不触发
+            self._bud_recheck = True
+            try:
+                for dx in (-2, -1, 0, 1, 2):
+                    for dy in (-2, -1, 0, 1, 2):
+                        for dz in (-2, -1, 0, 1, 2):
+                            p = (pos[0] + dx, pos[1] + dy, pos[2] + dz)
+                            state = self.raw(p)
+                            if state is not None and name_of(state) in (
+                                    "minecraft:piston", "minecraft:sticky_piston"):
+                                self.block(state).check_if_extend(self, p, state)
+            finally:
+                self._bud_recheck = False
 
     def update_neighbors_at_except(self, pos, source_block: str, skip: str):
         for direction in UPDATE_ORDER:

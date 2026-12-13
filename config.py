@@ -84,6 +84,16 @@ DEFAULT_CONFIG = {
     # Fluids
     "fluid-flow-enabled": True,             # Enable water/lava flow simulation
 
+    # 生电特性开关 (默认 true = 原版行为; 关闭后真正禁用对应机制,
+    # 且红石引擎回退到 Python 版, 见 world/tech_features.py)
+    "tnt-duplication": True,                # TNT 复制
+    "quasi-connectivity": True,             # 准连接
+    "bud-switch": True,                     # BUD
+    "zero-tick-piston": True,               # 0t 活塞
+    "rail-duplication": True,               # 铁轨复制 (铁轨可被活塞推动)
+    "carpet-duping": True,                  # 地毯复制 (地毯可被活塞推动)
+    "gravity-block-duping": True,           # 重力方块复制 (沙/砂砾等可被活塞推动)
+
     # Mod and plugin directories
     "mods-directory": "mods",               # Directory for PYMC native Python mods
     "plugins-directory": "plugins",          # Directory for PYMC native Python plugins

@@ -674,6 +674,8 @@ async def _kill_player(conn: Connection, server, death_message):
     conn.health = 0.0
     conn._dead = True
     conn.fire_ticks = 0
+    from handlers.play.effects import clear_effects
+    await clear_effects(conn)   # 死亡清除全部药水效果 (原版)
 
     if not server.gamerules.get("keepInventory", False):
         await _drop_player_inventory(conn, server)
@@ -862,6 +864,8 @@ def _get_block_at(server, world_x: int, world_y: int, world_z: int) -> int | Non
 
 async def _tick_damage_effects(conn: Connection, server, tick_count: int):
     """结算基础环境伤害与简化生存回复。"""
+    from handlers.play.effects import tick_effects
+    await tick_effects(conn, server)
     if not conn.alive or conn.gamemode in {"creative", "spectator"}:
         conn.air_supply = 300
         conn.fire_ticks = 0

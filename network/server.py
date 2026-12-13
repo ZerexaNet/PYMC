@@ -466,6 +466,10 @@ class MinecraftServer:
             return  # stopped while the spawn area was being prepared; main() saves and exits
         self.save_level_data()
 
+        # 生电特性开关 (server.properties, 默认全开 = 原版行为)
+        from world import tech_features
+        tech_features.apply_config(self.config)
+
         # 初始化红石引擎
         if self.config.get("redstone-enabled", True):
             from world.rs.native import create_engine

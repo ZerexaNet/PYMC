@@ -11,6 +11,7 @@ straight from the vanilla code paths reproduced here.
 
 from __future__ import annotations
 
+from .. import tech_features
 from .blocks import Block, destroy_speed
 from .core import (
     AIR, DATA_3D, DIRECTIONS, FROM_3D, OPP, UPDATE_ALL, UPDATE_CLIENTS, UPDATE_INVISIBLE,
@@ -53,6 +54,16 @@ _DESTROY_SUFFIXES = ("_door", "_bed", "_carpet", "_button", "_pressure_plate", "
                      "_roots", "_vines", "_vines_plant", "_leaves_dummy", "_rail_dummy", "_crop")
 
 
+def _tnt_entity_count(level) -> int:
+    manager = getattr(level.server, "entity_manager", None)
+    if manager is None:
+        return 0
+    try:
+        return len(manager.of_kind("tnt"))
+    except Exception:
+        return sum(1 for e in manager.list_entities() if getattr(e, "kind", None) == "tnt")
+
+
 def _short(state) -> str:
     return name_of(state).split(":")[1]
 
@@ -64,10 +75,19 @@ def push_reaction(state) -> str:
         return "block"
     if short.endswith(_PUSH_ONLY):
         return "push_only"
+    if short.endswith("_carpet"):
+        return "normal" if tech_features.enabled("carpet-duping") else "destroy"
     if short in _DESTROY_NAMES or short.endswith(_DESTROY_SUFFIXES):
         return "destroy"
     if short.endswith("rail"):
-        return "normal"   # rails can be pushed (rail-based TNT dupers)
+        # rails can be pushed (rail-based TNT dupers); 关闭铁轨复制后推动即破坏
+        return "normal" if tech_features.enabled("rail-duplication") else "destroy"
+    if short.endswith("_carpet") or short == "moss_carpet":
+        # 关闭地毯复制后恢复破坏反应; 开启时可被推动 (地毯复制机)
+        return "normal" if tech_features.enabled("carpet-duping") else "destroy"
+    if short in ("sand", "red_sand", "gravel", "anvil", "chipped_anvil", "damaged_anvil") \
+            or short.endswith("_concrete_powder"):
+        return "normal" if tech_features.enabled("gravity-block-duping") else "destroy"
     if short.endswith("_coral_fan") or short.endswith("_coral_wall_fan"):
         return "normal"   # vanilla: coral fans can be pushed (MC-133541), the base of TNT dupers
     from ..block_shapes import no_collision_states
@@ -294,6 +314,8 @@ class PistonBase(Block):
                 return True
         if level.has_signal(pos, "down"):
             return True
+        if not tech_features.enabled("quasi-connectivity"):
+            return False
         above = rel(pos, "up")
         for direction in DIRECTIONS:
             if direction != "down" and level.has_signal(rel(above, direction), direction):
@@ -310,6 +332,9 @@ class PistonBase(Block):
         elif not powered and extended:
             front2 = rel(pos, facing, 2)
             event = 1
+            if not tech_features.enabled("zero-tick-piston"):
+                level.block_event(pos, self.name, event, DATA_3D[facing])
+                return
             if name_of(level.get(front2)) == MOVING_PISTON:
                 entity = level.moving_pistons.get(front2)
                 if entity is not None and entity.direction == facing and entity.extending and (
@@ -377,6 +402,7 @@ class PistonBase(Block):
         return True
 
     def move_blocks(self, level, pos, facing, extending) -> bool:
+        tnt_before = _tnt_entity_count(level) if not tech_features.enabled("tnt-duplication") else None
         head_pos = rel(pos, facing)
         if not extending and name_of(level.get(head_pos)) == PISTON_HEAD:
             level.set_block(head_pos, AIR, UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE)
@@ -429,6 +455,14 @@ class PistonBase(Block):
             i += 1
         if extending:
             level.update_neighbors_at(head_pos, PISTON_HEAD)
+        if tnt_before is not None and _tnt_entity_count(level) > tnt_before:
+            # 关闭 TNT 复制: 推动期间被点燃的 TNT 不再同时被放到新位置
+            for k, source in enumerate(to_push):
+                if _short(moved_states[k]) == "tnt":
+                    target = rel(source, direction)
+                    level.moving_pistons.pop(target, None)
+                    if name_of(level.get(target)) == MOVING_PISTON:
+                        level.set_block(target, AIR, UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE)
         return True
 
 

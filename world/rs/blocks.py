@@ -12,6 +12,7 @@ import json
 from functools import lru_cache
 
 from ..chunk_io import STATE_ID_TO_BLOCK
+from .. import tech_features
 from .core import (
     AIR, AXIS, CLOCKWISE, COUNTER_CLOCKWISE, DIRECTIONS, EXTREMELY_HIGH, HIGH, HORIZONTAL,
     NORMAL, OPP, UPDATE_ALL, UPDATE_CLIENTS, UPDATE_INVISIBLE, UPDATE_KNOWN_SHAPE,
@@ -1009,7 +1010,9 @@ class Dispenser(Block):
         self.name = name
 
     def neighbor_changed(self, level, state, pos, source, from_pos, moved):
-        powered = level.has_neighbor_signal(pos) or level.has_neighbor_signal(rel(pos, "up"))
+        powered = level.has_neighbor_signal(pos) or (
+            tech_features.enabled("quasi-connectivity")
+            and level.has_neighbor_signal(rel(pos, "up")))
         triggered = prop(state, "triggered") == "true"
         if powered and not triggered:
             level.schedule_tick(pos, self.name, 4)

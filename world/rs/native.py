@@ -731,7 +731,16 @@ def _plate_count(server, x, y, z, mode) -> int:
 
 
 def create_engine(server):
-    """The native engine when it can be loaded, the Python reference engine otherwise."""
+    """The native engine when it can be loaded, the Python reference engine otherwise.
+
+    生电开关关闭时原生引擎无法表达对应禁用机制，自动回退 Python 引擎
+    （见 world/tech_features.py）。
+    """
+    from .. import tech_features
+    disabled = tech_features.disabled_features()
+    if disabled:
+        logger.info(f"生电开关已关闭 {disabled}，红石引擎回退到 Python 版")
+        return RedstoneEngine(server)
     if load_library() is not None:
         try:
             return NativeRedstoneEngine(server)
