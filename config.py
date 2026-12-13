@@ -84,8 +84,8 @@ DEFAULT_CONFIG = {
     # Fluids
     "fluid-flow-enabled": True,             # Enable water/lava flow simulation
 
-    # 生电特性开关 (默认 true = 原版行为; 关闭后真正禁用对应机制,
-    # 且红石引擎回退到 Python 版, 见 world/tech_features.py)
+    # 生电特性开关 (默认 true = 原版行为; 关闭后真正禁用对应机制, Python 与
+    # C++ 红石引擎都支持, 可用 /techrule 运行中切换, 见 world/tech_features.py)
     "tnt-duplication": True,                # TNT 复制
     "quasi-connectivity": True,             # 准连接
     "bud-switch": True,                     # BUD
@@ -93,6 +93,7 @@ DEFAULT_CONFIG = {
     "rail-duplication": True,               # 铁轨复制 (铁轨可被活塞推动)
     "carpet-duping": True,                  # 地毯复制 (地毯可被活塞推动)
     "gravity-block-duping": True,           # 重力方块复制 (沙/砂砾等可被活塞推动)
+    "max-chained-neighbor-updates": 1000000,  # 原版: 连锁更新上限, 超过后跳过剩余更新, <0 = 不限
 
     # Mod and plugin directories
     "mods-directory": "mods",               # Directory for PYMC native Python mods

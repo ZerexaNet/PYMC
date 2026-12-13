@@ -1,9 +1,13 @@
 # 更新日志
 
 ## 未发布
+
 ### 生电特性开关
-- 新增 `server.properties` 开关（默认 `true` = 原版行为）：`tnt-duplication`、`quasi-connectivity`、`bud-switch`、`zero-tick-piston`、`rail-duplication`、`carpet-duping`、`gravity-block-duping`。关闭后在 Python 红石引擎中真正禁用对应机制（TNT 推动期间被点燃不再复制、活塞/发射器失去准连接、邻近更新时活塞重新检查不再 BUD、0t 改为普通收回、铁轨/地毯/重力方块推动即破坏）。C++ 原生引擎没有这些开关，任一关闭时自动回退 Python 引擎并打日志；全部开启时仍走原生引擎。更新抑制与漏斗计数器没有可独立开关的机制，未提供。
-- 注意：`carpet-duping` 默认开启时地毯可被活塞推动（此前一律破坏）。
+- `server.properties` 开关（默认 `true` = 原版行为）：`tnt-duplication`、`quasi-connectivity`、`bud-switch`、`zero-tick-piston`、`rail-duplication`、`carpet-duping`、`gravity-block-duping`，以及原版配置项 `max-chained-neighbor-updates`（连锁方块更新上限，超过后跳过剩余更新，负数为不限）。关闭后真正禁用对应机制：TNT 等方块在推动中被点燃/破坏时不再复制、活塞/发射器/投掷器失去准连接、邻近更新时活塞重新检查不再 BUD、0t 活塞等推出完成再收回（粘性活塞不再吐方块）、铁轨/地毯/重力方块推动即破坏。
+- 新增 `/techrule [开关] [值|default]`（需要 gamerule 权限）：运行中查看和切换，立即生效并写回 server.properties。
+- 修复使用 C++ 原生引擎时生电开关无法使用的问题：之前任一开关关闭就整体退回 Python 引擎；现在 C++ 引擎实现了全部开关，启动时和每次修改时通过 `vrs_set_rule` 同步，开关后仍使用 C++ 引擎。原生库 ABI 升到 7，旧库会被忽略并重新编译。
+- 修复 C++ 引擎中地毯仍会被活塞破坏、与 Python 引擎（`carpet-duping` 默认可推动）不一致的问题。
+- 注意：`carpet-duping` 默认开启时地毯可被活塞推动（此前一律破坏）。更新抑制与漏斗计数器没有可独立开关的机制，未提供。
 
 ### 药水效果
 - 实现原版 1.21.1 状态效果系统（`world/effects.py`）：全部 39 种效果的注册顺序/协议 id、等级与时长、原版叠加规则（高等级覆盖且旧效果 hidden 保留、低等级存 hidden、同级更长刷新）、周期结算（生命恢复/凋零/中毒不致死/饥饿/伤害吸收）、瞬间治疗/伤害（亡灵反转）、饱和、属性修正数据（速度/力量/虚弱/跳跃等可查询）。

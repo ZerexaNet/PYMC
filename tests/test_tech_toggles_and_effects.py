@@ -66,7 +66,7 @@ class TechToggles(unittest.TestCase):
         chunk[128][1][0] = 0
         level._chunks.clear()
         piston.check_if_extend(level, (0, 64, 0), w.get(0, 64, 0))
-        self.assertEqual(level._events[0][2], 1)   # 普通收回，不是 0t 快速收回
+        self.assertNotIn(2, [event[2] for event in level._events])   # 不会 0t 快速收回 (等推出完成再收回)
 
     def _tnt_duper(self):
         w = World()
@@ -110,12 +110,14 @@ class TechToggles(unittest.TestCase):
         tech_features.set_feature("gravity-block-duping", False)
         self.assertEqual(self._push("sand").name(2, 64, 0), "air")
 
-    def test_disabled_toggle_forces_python_engine(self):
-        from world.rs import RedstoneEngine
-        from world.rs.native import create_engine
+    def test_disabled_toggle_keeps_native_engine(self):
+        """关闭开关不再强制回退 Python 引擎: C++ 引擎也实现了全部开关。"""
+        from world.rs.native import NativeRedstoneEngine, create_engine, native_available
+        if not native_available():
+            self.skipTest("native engine not built")
         tech_features.set_feature("tnt-duplication", False)
         w = World()
-        self.assertIsInstance(create_engine(w.server), RedstoneEngine)
+        self.assertIsInstance(create_engine(w.server), NativeRedstoneEngine)
 
 
 def target(health=20.0, **kw):

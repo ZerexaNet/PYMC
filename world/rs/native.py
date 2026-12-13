@@ -2,7 +2,8 @@
 Native (C++) vanilla engine: block updates / redstone, hoppers and explosions.
 
 native/vanilla is a line-by-line port of world/rs (same update order, same
-quasi-connectivity, BUD, 0-tick and TNT-duplication behaviour) and adds the
+quasi-connectivity, BUD, 0-tick and TNT-duplication behaviour, each switchable
+through world/tech_features.py) and adds the
 vanilla hopper block entity. NativeRedstoneEngine has the same interface as
 RedstoneEngine; the Python engine stays as the fallback and as the reference
 the native one is tested against (tests/test_native_engine.py).
@@ -27,7 +28,7 @@ from .core import name_of
 
 logger = logging.getLogger("PyMC.红石")
 
-ABI_VERSION = 6
+ABI_VERSION = 7
 
 LOAD_CHUNK = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_uint16))
 CONTAINER_SIGNAL = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
@@ -104,6 +105,10 @@ def _declare(lib):
                                          ctypes.POINTER(d), i32p, i]
     lib.vrs_exposure.argtypes = [i, i32p, ctypes.POINTER(ctypes.c_void_p), i, i] + [d] * 9
     lib.vrs_exposure.restype = d
+    lib.vrs_set_rule.argtypes = [i, ctypes.c_int64]
+    lib.vrs_get_rule.argtypes = [i]
+    lib.vrs_get_rule.restype = ctypes.c_int64
+    lib.vrs_skipped_updates.restype = ctypes.c_int64
     vp = ctypes.c_void_p
     lib.vrs_light_set_tables.argtypes = [vp, vp, i]
     lib.vrs_light_compute.argtypes = [vp, i, vp, vp]
@@ -242,7 +247,18 @@ class NativeRedstoneEngine(RedstoneEngine):
         lib.vrs_set_chunk_limit(limit)
         lib.vrs_set_hopper_callbacks(*self._callbacks[3:], bone_meal)
         self._block_names = self._registry_names()
+        # 生电开关: the native engine keeps its own copy, pushed now and on every change
+        from .. import tech_features
+        for name in tech_features.names():
+            self._apply_rule(name, tech_features.get(name))
+        tech_features.subscribe(self._apply_rule)
+        self._skipped_updates = 0
         self._load_ticks()
+
+    def _apply_rule(self, name, value):
+        from ..tech_features import NATIVE_IDS
+        if name in NATIVE_IDS:
+            self.lib.vrs_set_rule(NATIVE_IDS[name], int(value))
 
     @staticmethod
     def _registry_names() -> dict:
@@ -500,6 +516,10 @@ class NativeRedstoneEngine(RedstoneEngine):
         lib = self.lib
         if not lib.vrs_tick():
             logger.warning("Native redstone tick failed")
+        skipped = lib.vrs_skipped_updates()
+        if skipped != self._skipped_updates:
+            logger.warning(f"Too many chained neighbor updates. Skipped {skipped - self._skipped_updates} updates")
+            self._skipped_updates = skipped
         hoppers = self._hopper_positions()
         if hoppers:
             arr = (ctypes.c_int32 * (len(hoppers) * 3))(*chain.from_iterable(hoppers))
@@ -733,14 +753,9 @@ def _plate_count(server, x, y, z, mode) -> int:
 def create_engine(server):
     """The native engine when it can be loaded, the Python reference engine otherwise.
 
-    生电开关关闭时原生引擎无法表达对应禁用机制，自动回退 Python 引擎
-    （见 world/tech_features.py）。
+    Both support every 生电 switch (world/tech_features.py), so switching one
+    off no longer forces the Python engine.
     """
-    from .. import tech_features
-    disabled = tech_features.disabled_features()
-    if disabled:
-        logger.info(f"生电开关已关闭 {disabled}，红石引擎回退到 Python 版")
-        return RedstoneEngine(server)
     if load_library() is not None:
         try:
             return NativeRedstoneEngine(server)

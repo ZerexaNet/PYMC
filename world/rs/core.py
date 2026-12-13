@@ -175,6 +175,13 @@ class Level:
         self.moving_pistons: dict = {}          # pos -> MovingPiston
         self.comparator_output: dict = {}       # pos -> int
         self.blocks = None                      # set by the engine: name -> behaviour
+        self._bud_recheck = False
+        # CollectingNeighborUpdater: updates in one chain, counted against max-chained-neighbor-updates
+        self._chain_depth = 0
+        self._chain_count = 0
+        self._chain_warned = False
+        # piston moves in progress (tnt-duplication off): captured source -> [state, target, lost]
+        self._move_windows: list = []
 
     # ------------------------------------------------------------ storage
 
@@ -273,40 +280,88 @@ class Level:
         return self.set_block(pos, AIR, UPDATE_ALL, recursion)
 
     def drop_resources(self, state: int, pos):
+        self.note_block_lost(pos, state)
         self.effects.append(("drop", {"pos": pos, "state": state}))
+
+    def note_block_lost(self, pos, state: int):
+        """A block turned into drops / an entity; a piston moving it must not place a copy."""
+        for window in self._move_windows:
+            entry = window.get(pos)
+            if entry is not None and name_of(entry[0]) == name_of(state):
+                entry[2] = True
 
     # ------------------------------------------------------ block updates
 
-    def neighbor_changed(self, pos, source_block: str, from_pos, moved: bool = False):
+    def _chain_enter(self, pos) -> bool:
+        """Count one neighbor-updater entry; False when it must be skipped (update skipping)."""
+        if self._chain_depth == 0:
+            self._chain_count = 0
+            self._chain_warned = False
+        from .. import tech_features
+        limit = tech_features.limit("max-chained-neighbor-updates")
+        skip = 0 <= limit <= self._chain_count
+        self._chain_count += 1
+        if skip:
+            if not self._chain_warned:
+                self._chain_warned = True
+                logger.warning(f"Too many chained neighbor updates. Skipping the rest. First skipped position: {pos}")
+            return False
+        self._chain_depth += 1
+        return True
+
+    def _chain_exit(self):
+        self._chain_depth -= 1
+
+    def _bud_switch_recheck(self, pos):
+        """bud-switch off: pistons near any block update re-check their power (no BUD)."""
+        from .. import tech_features
+        if tech_features.enabled("bud-switch") or self._bud_recheck:
+            return
+        self._bud_recheck = True
+        try:
+            for dx in (-2, -1, 0, 1, 2):
+                for dy in (-2, -1, 0, 1, 2):
+                    for dz in (-2, -1, 0, 1, 2):
+                        p = (pos[0] + dx, pos[1] + dy, pos[2] + dz)
+                        state = self.raw(p)
+                        if state is not None and name_of(state) in ("minecraft:piston", "minecraft:sticky_piston"):
+                            self.block(state).check_if_extend(self, p, state)
+        finally:
+            self._bud_recheck = False
+
+    def _neighbor_changed(self, pos, source_block: str, from_pos, moved: bool = False):
         state = self.raw(pos)
         if state is None:
             return
         self.block(state).neighbor_changed(self, state, pos, source_block, from_pos, moved)
 
+    def neighbor_changed(self, pos, source_block: str, from_pos, moved: bool = False):
+        if not self._chain_enter(pos):
+            return
+        try:
+            self._neighbor_changed(pos, source_block, from_pos, moved)
+        finally:
+            self._chain_exit()
+
     def update_neighbors_at(self, pos, source_block: str):
-        for direction in UPDATE_ORDER:
-            self.neighbor_changed(rel(pos, direction), source_block, pos)
-        from .. import tech_features
-        if not tech_features.enabled("bud-switch") and not getattr(self, "_bud_recheck", False):
-            # 关闭 BUD: 周围活塞在任何邻近更新时都重新检查充能状态,
-            # 不再能靠准连接"憋"住不触发
-            self._bud_recheck = True
-            try:
-                for dx in (-2, -1, 0, 1, 2):
-                    for dy in (-2, -1, 0, 1, 2):
-                        for dz in (-2, -1, 0, 1, 2):
-                            p = (pos[0] + dx, pos[1] + dy, pos[2] + dz)
-                            state = self.raw(p)
-                            if state is not None and name_of(state) in (
-                                    "minecraft:piston", "minecraft:sticky_piston"):
-                                self.block(state).check_if_extend(self, p, state)
-            finally:
-                self._bud_recheck = False
+        if not self._chain_enter(pos):
+            return
+        try:
+            for direction in UPDATE_ORDER:
+                self._neighbor_changed(rel(pos, direction), source_block, pos)
+            self._bud_switch_recheck(pos)
+        finally:
+            self._chain_exit()
 
     def update_neighbors_at_except(self, pos, source_block: str, skip: str):
-        for direction in UPDATE_ORDER:
-            if direction != skip:
-                self.neighbor_changed(rel(pos, direction), source_block, pos)
+        if not self._chain_enter(pos):
+            return
+        try:
+            for direction in UPDATE_ORDER:
+                if direction != skip:
+                    self._neighbor_changed(rel(pos, direction), source_block, pos)
+        finally:
+            self._chain_exit()
 
     def update_neighbour_shapes(self, state: int, pos, flags: int, recursion: int = 512):
         for direction in SHAPE_ORDER:
@@ -314,16 +369,26 @@ class Level:
             nstate = self.raw(npos)
             if nstate is None:
                 continue
-            new = self.block(nstate).update_shape(self, nstate, OPP[direction], state, npos, pos)
-            self.update_or_destroy(nstate, new, npos, flags, recursion)
+            if not self._chain_enter(npos):
+                continue
+            try:
+                new = self.block(nstate).update_shape(self, nstate, OPP[direction], state, npos, pos)
+                self.update_or_destroy(nstate, new, npos, flags, recursion)
+            finally:
+                self._chain_exit()
 
     def neighbor_shape_changed(self, direction: str, neighbor_state: int, pos, neighbor_pos,
                                flags: int, recursion: int):
         state = self.raw(pos)
         if state is None:
             return
-        new = self.block(state).update_shape(self, state, direction, neighbor_state, pos, neighbor_pos)
-        self.update_or_destroy(state, new, pos, flags, recursion)
+        if not self._chain_enter(pos):
+            return
+        try:
+            new = self.block(state).update_shape(self, state, direction, neighbor_state, pos, neighbor_pos)
+            self.update_or_destroy(state, new, pos, flags, recursion)
+        finally:
+            self._chain_exit()
 
     def update_or_destroy(self, old: int, new: int, pos, flags: int, recursion: int = 512):
         if new == old:

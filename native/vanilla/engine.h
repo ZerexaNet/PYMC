@@ -5,7 +5,9 @@
 //   setBlock with flags, onRemove/onPlace, block updates (W,E,D,U,N,S),
 //   shape updates (W,E,N,S,D,U), scheduled ticks by (tick, priority, sub-tick),
 //   block events, moving-piston block entities.
-// Quasi-connectivity, BUD, 0-tick and TNT duplication emerge from it.
+// Quasi-connectivity, BUD, 0-tick and TNT duplication emerge from it; each of
+// them can be switched off through the technical rules (vrs_set_rule, kept in
+// step with world/tech_features.py by the Python side).
 // ============================================================
 #pragma once
 
@@ -107,6 +109,7 @@ struct Behavior {
     virtual int update_shape(Level&, int state, Dir, int, Pos, Pos) { return state; }
     virtual void update_indirect_neighbour_shapes(Level&, int, Pos, int, int) {}
     virtual void tick(Level&, int, Pos) {}
+    virtual void bud_recheck(Level&, int, Pos) {}     // pistons: re-check power (bud-switch off)
     virtual bool use(Level&, int, Pos) { return false; }
     virtual bool trigger_event(Level&, int, Pos, int, int) { return false; }
     virtual int get_signal(Level&, int, Pos, Dir) { return 0; }
@@ -176,6 +179,61 @@ public:
     bool should_signal = true;
     int depth = 0;
     static const int MAX_DEPTH = 6000;
+
+    // 生电 switches (world/tech_features.py, NATIVE_IDS); defaults are vanilla
+    enum { RULE_QUASI_CONNECTIVITY = 0, RULE_ZERO_TICK_PISTONS = 1, RULE_PISTON_DUPLICATION = 2,
+           RULE_MAX_CHAINED_UPDATES = 3, RULE_BUD = 4, RULE_RAIL_DUP = 5, RULE_CARPET_DUP = 6,
+           RULE_GRAVITY_DUP = 7, RULE_COUNT = 8 };
+    bool rule_qc = true, rule_zero_tick = true, rule_piston_dup = true, rule_bud = true,
+         rule_rail_dup = true, rule_carpet_dup = true, rule_gravity_dup = true;
+    int64_t rule_max_chained = 1000000;
+    bool set_rule(int id, int64_t value) {
+        switch (id) {
+            case RULE_QUASI_CONNECTIVITY: rule_qc = value != 0; return true;
+            case RULE_ZERO_TICK_PISTONS: rule_zero_tick = value != 0; return true;
+            case RULE_PISTON_DUPLICATION: rule_piston_dup = value != 0; return true;
+            case RULE_MAX_CHAINED_UPDATES: rule_max_chained = value; return true;
+            case RULE_BUD: rule_bud = value != 0; return true;
+            case RULE_RAIL_DUP: rule_rail_dup = value != 0; return true;
+            case RULE_CARPET_DUP: rule_carpet_dup = value != 0; return true;
+            case RULE_GRAVITY_DUP: rule_gravity_dup = value != 0; return true;
+        }
+        return false;
+    }
+    int64_t get_rule(int id) const {
+        switch (id) {
+            case RULE_QUASI_CONNECTIVITY: return rule_qc;
+            case RULE_ZERO_TICK_PISTONS: return rule_zero_tick;
+            case RULE_PISTON_DUPLICATION: return rule_piston_dup;
+            case RULE_MAX_CHAINED_UPDATES: return rule_max_chained;
+            case RULE_BUD: return rule_bud;
+            case RULE_RAIL_DUP: return rule_rail_dup;
+            case RULE_CARPET_DUP: return rule_carpet_dup;
+            case RULE_GRAVITY_DUP: return rule_gravity_dup;
+        }
+        return -1;
+    }
+    // bud-switch off: pistons near any block update re-check their power (same scan order as Python)
+    bool bud_rechecking = false;
+    void bud_switch_recheck(Pos pos);
+
+    // CollectingNeighborUpdater: entries in one chain, counted against max-chained-neighbor-updates
+    int chain_depth = 0;
+    int64_t chain_count = 0;
+    int64_t chain_skipped = 0;     // total skipped entries (reported to Python)
+    bool chain_enter() {
+        if (chain_depth == 0) chain_count = 0;
+        bool skip = rule_max_chained >= 0 && chain_count >= rule_max_chained;
+        chain_count++;
+        if (skip) { chain_skipped++; return false; }
+        chain_depth++;
+        return true;
+    }
+    void chain_exit() { chain_depth--; }
+
+    // piston moves in progress while tnt-duplication is off: captured source -> entry
+    struct MoveEntry { int state; Pos target; bool has_target, lost; };
+    std::vector<std::unordered_map<Pos, MoveEntry, PosHash>*> move_windows;
 
     std::unordered_map<int64_t, std::vector<uint16_t>> chunks;
     std::deque<int64_t> chunk_order;
@@ -303,11 +361,21 @@ public:
         if (drop) drop_resources(state, pos);
         return set_block(pos, 0, UPDATE_ALL, recursion);
     }
-    void drop_resources(int state, Pos pos) { effects.push_back({FX_DROP, pos.x, pos.y, pos.z, state, 0}); }
+    void drop_resources(int state, Pos pos) {
+        note_block_lost(pos, state);
+        effects.push_back({FX_DROP, pos.x, pos.y, pos.z, state, 0});
+    }
+    // a block turned into drops / an entity: a piston moving it must not place a copy
+    void note_block_lost(Pos pos, int state) {
+        for (auto* window : move_windows) {
+            auto it = window->find(pos);
+            if (it != window->end() && bidx(it->second.state) == bidx(state)) it->second.lost = true;
+        }
+    }
     void effect(int kind, Pos p, int a = 0, int b = 0) { effects.push_back({kind, p.x, p.y, p.z, a, b}); }
 
     // ---- updates
-    void neighbor_changed(Pos pos, int source, Pos from, bool moved = false) {
+    void neighbor_changed_raw(Pos pos, int source, Pos from, bool moved = false) {
         int state = raw(pos);
         if (state < 0) return;
         if (depth > MAX_DEPTH) return;
@@ -315,12 +383,22 @@ public:
         beh(state).neighbor_changed(*this, state, pos, source, from, moved);
         depth--;
     }
+    void neighbor_changed(Pos pos, int source, Pos from, bool moved = false) {
+        if (!chain_enter()) return;
+        neighbor_changed_raw(pos, source, from, moved);
+        chain_exit();
+    }
     void update_neighbors_at(Pos pos, int source) {
-        for (Dir d : UPDATE_ORDER) neighbor_changed(pos.rel(d), source, pos);
+        if (!chain_enter()) return;
+        for (Dir d : UPDATE_ORDER) neighbor_changed_raw(pos.rel(d), source, pos);
+        bud_switch_recheck(pos);
+        chain_exit();
     }
     void update_neighbors_at_except(Pos pos, int source, Dir skip) {
+        if (!chain_enter()) return;
         for (Dir d : UPDATE_ORDER)
-            if (d != skip) neighbor_changed(pos.rel(d), source, pos);
+            if (d != skip) neighbor_changed_raw(pos.rel(d), source, pos);
+        chain_exit();
     }
     void update_neighbour_shapes(int state, Pos pos, int flags, int recursion = 512) {
         if (depth > MAX_DEPTH) return;
@@ -329,16 +407,20 @@ public:
             Pos np = pos.rel(d);
             int ns = raw(np);
             if (ns < 0) continue;
+            if (!chain_enter()) continue;
             int nw = beh(ns).update_shape(*this, ns, OPPD[d], state, np, pos);
             update_or_destroy(ns, nw, np, flags, recursion);
+            chain_exit();
         }
         depth--;
     }
     void neighbor_shape_changed(Dir d, int neighbor_state, Pos pos, Pos npos, int flags, int recursion) {
         int state = raw(pos);
         if (state < 0) return;
+        if (!chain_enter()) return;
         int nw = beh(state).update_shape(*this, state, d, neighbor_state, pos, npos);
         update_or_destroy(state, nw, pos, flags, recursion);
+        chain_exit();
     }
     void update_or_destroy(int old, int nw, Pos pos, int flags, int recursion = 512) {
         if (nw == old) return;
@@ -487,5 +569,20 @@ public:
         tick_block_entities();
     }
 };
+
+inline void Level::bud_switch_recheck(Pos pos) {
+    if (rule_bud || bud_rechecking) return;
+    bud_rechecking = true;
+    for (int dx = -2; dx <= 2; dx++)
+        for (int dy = -2; dy <= 2; dy++)
+            for (int dz = -2; dz <= 2; dz++) {
+                Pos p{pos.x + dx, pos.y + dy, pos.z + dz};
+                int st = raw(p);
+                if (st < 0) continue;
+                int b = bidx(st);
+                if (b == B_PISTON || b == B_STICKY_PISTON) beh(st).bud_recheck(*this, st, p);
+            }
+    bud_rechecking = false;
+}
 
 }  // namespace vrs

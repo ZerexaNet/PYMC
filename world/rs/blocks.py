@@ -891,6 +891,7 @@ class Tnt(Block):
     name = "minecraft:tnt"
 
     def _prime(self, level, pos):
+        level.note_block_lost(pos, level.get(pos))
         manager = getattr(level.server, "entity_manager", None)
         if manager is not None:
             manager.create_tnt(pos[0] + 0.5, pos[1], pos[2] + 0.5)

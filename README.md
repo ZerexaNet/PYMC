@@ -39,6 +39,7 @@ PyMC 是一个用 Python 实现的 Minecraft Java 版 1.21.1 服务端原型，�
 - [x] 权限组、OP、封禁和白名单。
 - [x] 单元测试覆盖原生地形、原版存档读写与迁移、玩家存档、原生 AI、种子解析和安全出生点。
 - [x] **红石系统**：tick 引擎、电源/导线/火把/中继器/比较器/观察者/活塞、门与灯控制、TNT 起爆、音符盒、发射器/投掷器；红石时序为原版近似。
+- [x] **生电特性开关**：准连接、0t 活塞、活塞复制（TNT/铁轨/地毯）、连锁更新上限（更新跳过）默认与原版一致，BUD、铁轨/地毯/重力方块推动默认与原版一致，可用 `/techrule` 或 server.properties 单独开关，Python 与 C++ 引擎行为相同。
 - [x] **合成**：背包 2×2 与工作台 3×3，原版 1.21.1 全部有序/无序配方（标签展开、镜像、合成剩余物），Shift 批量合成。
 - [x] **物品栏系统**：`ItemStack`、玩家物品栏、协议序列化、左右键/Shift/数字键/拖拽/丢弃，以及方块容器交互与持久化；附魔台和铁砧已实现（附魔、先前工作惩罚、费用上限可由 `anvil-too-expensive-limit` 关闭）；药水外观与药水效果已实现（喝/喷溅/滞留、叠加规则、周期结算、牛奶清除）。
 - [x] **PYMC 原生扩展 API**：支持 Python Mod/Plugin 的发现、依赖排序、生命周期、事件和命令注册。Java Fabric/Forge Mod 不受支持；Bukkit/Paper `.jar` 插件通过可选 Java 桥接层提供 best-effort 兼容，详见 `MOD_COMPATIBILITY.md`。
@@ -161,7 +162,7 @@ python main.py --nogui
 - `chunk-decode-cache`：解码后的区块缓存数量，每个约 1.2 MB，默认 64
 - `redstone-chunk-cache`：原生红石引擎保留的区块数，每个约 196 KB，默认 256
 - `anvil-too-expensive-limit`：铁砧合并费用达到 40 级时是否禁止取出（原版为 `true`；设为 `false` 后不限制费用，等级足够即可取出）
-- 生电特性开关（默认 `true` = 原版行为，设为 `false` 真正禁用对应机制；任一关闭时红石引擎自动回退到 Python 版并打日志）：`tnt-duplication`（TNT 复制）、`quasi-connectivity`（准连接）、`bud-switch`（BUD）、`zero-tick-piston`（0t 活塞）、`rail-duplication`（铁轨可被活塞推动）、`carpet-duping`（地毯可被活塞推动）、`gravity-block-duping`（沙/砂砾/混凝土粉末/铁砧可被活塞推动）。更新抑制与漏斗计数器在本引擎没有可独立开关的机制，未提供假开关。
+- 生电特性开关（默认 `true` = 原版行为，设为 `false` 真正禁用对应机制，Python 与 C++ 引擎都支持，可用 `/techrule` 运行中切换）：`tnt-duplication`（TNT 复制）、`quasi-connectivity`（准连接）、`bud-switch`（BUD）、`zero-tick-piston`（0t 活塞）、`rail-duplication`（铁轨可被活塞推动）、`carpet-duping`（地毯可被活塞推动）、`gravity-block-duping`（沙/砂砾/混凝土粉末/铁砧可被活塞推动）、`max-chained-neighbor-updates`（原版连锁更新上限，超过后跳过剩余更新）。更新抑制与漏斗计数器在本引擎没有可独立开关的机制，未提供假开关。
 - `permissions-file`：权限文件路径
 - `join-immediate-radius`：玩家入服时优先同步的近距离区块半径
 - `min-protocol-version` / `max-protocol-version`：允许的协议版本范围 (默认 47-770)

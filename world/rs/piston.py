@@ -54,16 +54,6 @@ _DESTROY_SUFFIXES = ("_door", "_bed", "_carpet", "_button", "_pressure_plate", "
                      "_roots", "_vines", "_vines_plant", "_leaves_dummy", "_rail_dummy", "_crop")
 
 
-def _tnt_entity_count(level) -> int:
-    manager = getattr(level.server, "entity_manager", None)
-    if manager is None:
-        return 0
-    try:
-        return len(manager.of_kind("tnt"))
-    except Exception:
-        return sum(1 for e in manager.list_entities() if getattr(e, "kind", None) == "tnt")
-
-
 def _short(state) -> str:
     return name_of(state).split(":")[1]
 
@@ -330,11 +320,16 @@ class PistonBase(Block):
             if StructureResolver(level, pos, facing, True).resolve():
                 level.block_event(pos, self.name, 0, DATA_3D[facing])
         elif not powered and extended:
+            if not tech_features.enabled("zero-tick-piston"):
+                head = level.moving_pistons.get(rel(pos, facing))
+                if head is not None and head.is_source and head.extending and head.direction == facing:
+                    # still extending: retract once the push is done instead of 0-ticking
+                    level.schedule_tick(pos, self.name, 1)
+                    return
+                level.block_event(pos, self.name, 1, DATA_3D[facing])     # never a fast retraction
+                return
             front2 = rel(pos, facing, 2)
             event = 1
-            if not tech_features.enabled("zero-tick-piston"):
-                level.block_event(pos, self.name, event, DATA_3D[facing])
-                return
             if name_of(level.get(front2)) == MOVING_PISTON:
                 entity = level.moving_pistons.get(front2)
                 if entity is not None and entity.direction == facing and entity.extending and (
@@ -343,6 +338,10 @@ class PistonBase(Block):
             level.block_event(pos, self.name, event, DATA_3D[facing])
 
     def neighbor_changed(self, level, state, pos, source, from_pos, moved):
+        self.check_if_extend(level, pos, state)
+
+    def tick(self, level, state, pos):
+        # only scheduled while zero-tick-piston is off (deferred retraction)
         self.check_if_extend(level, pos, state)
 
     def on_place(self, level, state, pos, old, moved):
@@ -402,7 +401,6 @@ class PistonBase(Block):
         return True
 
     def move_blocks(self, level, pos, facing, extending) -> bool:
-        tnt_before = _tnt_entity_count(level) if not tech_features.enabled("tnt-duplication") else None
         head_pos = rel(pos, facing)
         if not extending and name_of(level.get(head_pos)) == PISTON_HEAD:
             level.set_block(head_pos, AIR, UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE)
@@ -415,6 +413,24 @@ class PistonBase(Block):
         vacated = {p: level.get(p) for p in to_push}          # HashMap<BlockPos, BlockState>
         insertion = list(to_push)
         direction = facing if extending else OPP[facing]
+        # tnt-duplication off: remember which captured blocks get primed / broken mid-move
+        window = None
+        if not tech_features.enabled("tnt-duplication"):
+            window = {p: [moved_states[k], None, False] for k, p in enumerate(to_push)}
+            level._move_windows.append(window)
+        try:
+            return self._move_blocks(level, pos, facing, extending, head_pos, to_push, to_destroy,
+                                     moved_states, vacated, insertion, direction, window)
+        finally:
+            if window is not None:
+                level._move_windows.remove(window)
+                for source, (state, target, lost) in window.items():
+                    entity = level.moving_pistons.get(target) if lost and target is not None else None
+                    if entity is not None and entity.moved_state == state:
+                        entity.moved_state = AIR       # the original is gone: no copy
+
+    def _move_blocks(self, level, pos, facing, extending, head_pos, to_push, to_destroy,
+                     moved_states, vacated, insertion, direction, window) -> bool:
         removed_states = []
         for p in reversed(to_destroy):
             state = level.get(p)
@@ -429,6 +445,8 @@ class PistonBase(Block):
             moving = with_props(default_state(MOVING_PISTON), facing=facing)
             level.set_block(target, moving, UPDATE_INVISIBLE | UPDATE_MOVE_BY_PISTON)
             level.moving_pistons[target] = MovingPiston(target, moved_states[k], facing, extending, False)
+            if window is not None:
+                window[source][1] = target
             removed_states.append(state)
         if extending:
             kind = "sticky" if self.sticky else "normal"
@@ -455,14 +473,6 @@ class PistonBase(Block):
             i += 1
         if extending:
             level.update_neighbors_at(head_pos, PISTON_HEAD)
-        if tnt_before is not None and _tnt_entity_count(level) > tnt_before:
-            # 关闭 TNT 复制: 推动期间被点燃的 TNT 不再同时被放到新位置
-            for k, source in enumerate(to_push):
-                if _short(moved_states[k]) == "tnt":
-                    target = rel(source, direction)
-                    level.moving_pistons.pop(target, None)
-                    if name_of(level.get(target)) == MOVING_PISTON:
-                        level.set_block(target, AIR, UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE)
         return True
 
 

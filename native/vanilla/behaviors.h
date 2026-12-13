@@ -597,7 +597,7 @@ struct RedstoneLamp : Behavior {
 struct Tnt : Behavior {
     int self;
     explicit Tnt(int s) : self(s) {}
-    void prime(Level& L, Pos pos) { L.effect(FX_PRIME_TNT, pos); L.remove_block(pos); }
+    void prime(Level& L, Pos pos) { L.note_block_lost(pos, L.get(pos)); L.effect(FX_PRIME_TNT, pos); L.remove_block(pos); }
     void on_place(Level& L, int, Pos pos, int old, bool) override {
         if (!L.is_block(old, self) && L.has_neighbor_signal(pos)) prime(L, pos);
     }
@@ -697,7 +697,7 @@ struct Dispenser : Behavior {
     bool dropper;
     Dispenser(int s, bool d) : self(s), dropper(d) {}
     void neighbor_changed(Level& L, int st, Pos pos, int, Pos, bool) override {
-        bool powered = L.has_neighbor_signal(pos) || L.has_neighbor_signal(pos.rel(UP));
+        bool powered = L.has_neighbor_signal(pos) || (L.rule_qc && L.has_neighbor_signal(pos.rel(UP)));
         bool triggered = prop_true(L, st, "triggered");
         if (powered && !triggered) {
             L.schedule_tick(pos, self, 4);
@@ -1077,9 +1077,13 @@ inline int push_reaction(Level& L, int st) {  // 0 normal, 1 destroy, 2 block, 3
     const std::string& s = L.short_name(st);
     if (BLOCK_REACTION.count(s)) return 2;
     if (ends_with(s, "glazed_terracotta")) return 3;
+    if (ends_with(s, "_carpet")) return L.rule_carpet_dup ? 0 : 1;        // carpet-duping
     if (DESTROY_NAMES.count(s)) return 1;
     for (const char* suf : DESTROY_SUFFIXES) if (ends_with(s, suf)) return 1;
-    if (ends_with(s, "rail")) return 0;
+    if (ends_with(s, "rail")) return L.rule_rail_dup ? 0 : 1;            // rail-duplication
+    if (s == "sand" || s == "red_sand" || s == "gravel" || s == "anvil" || s == "chipped_anvil" ||
+        s == "damaged_anvil" || ends_with(s, "_concrete_powder"))
+        return L.rule_gravity_dup ? 0 : 1;                                // gravity-block-duping
     if (ends_with(s, "_coral_fan") || ends_with(s, "_coral_wall_fan")) return 0;
     if (L.passable(st)) return 1;
     return 0;
@@ -1209,6 +1213,7 @@ struct PistonBase : Behavior {
     bool neighbor_signal(Level& L, Pos pos, Dir f) {
         for (Dir d : DIRECTIONS) if (d != f && L.has_signal(pos.rel(d), d)) return true;
         if (L.has_signal(pos, DOWN)) return true;
+        if (!L.rule_qc) return false;
         Pos above = pos.rel(UP);
         for (Dir d : DIRECTIONS) if (d != DOWN && L.has_signal(above.rel(d), d)) return true;
         return false;
@@ -1221,6 +1226,15 @@ struct PistonBase : Behavior {
             StructureResolver r(L, pos, f, true);
             if (r.resolve()) L.block_event(pos, self, 0, (int)f);
         } else if (!powered && extended) {
+            if (!L.rule_zero_tick) {
+                auto head = L.moving.find(pos.rel(f));
+                if (head != L.moving.end() && head->second.is_source && head->second.extending && head->second.direction == f) {
+                    L.schedule_tick(pos, self, 1);     // still extending: retract after the push, no 0-tick
+                    return;
+                }
+                L.block_event(pos, self, 1, (int)f);   // never a fast retraction
+                return;
+            }
             Pos front2 = pos.rel(f, 2);
             int ev = 1;
             if (L.is_block(L.get(front2), L.B_MOVING_PISTON)) {
@@ -1234,6 +1248,9 @@ struct PistonBase : Behavior {
         }
     }
     void neighbor_changed(Level& L, int st, Pos pos, int, Pos, bool) override { check_if_extend(L, pos, st); }
+    // only scheduled while zero-tick-piston is off (deferred retraction)
+    void tick(Level& L, int st, Pos pos) override { check_if_extend(L, pos, st); }
+    void bud_recheck(Level& L, int st, Pos pos) override { check_if_extend(L, pos, st); }
     void on_place(Level& L, int st, Pos pos, int old, bool) override {
         if (L.bidx(old) != L.bidx(st) && !L.moving.count(pos)) check_if_extend(L, pos, st);
     }
@@ -1295,6 +1312,26 @@ struct PistonBase : Behavior {
         std::unordered_map<Pos, int, PosHash> vacated;
         for (size_t k = 0; k < to_push.size(); k++) vacated[to_push[k]] = moved_states[k];
         Dir dir = extending ? f : OPPD[f];
+        // tnt-duplication off: remember which captured blocks get primed / broken mid-move
+        std::unordered_map<Pos, Level::MoveEntry, PosHash> window;
+        bool track = !L.rule_piston_dup;
+        if (track) {
+            for (size_t k = 0; k < to_push.size(); k++) window[to_push[k]] = {moved_states[k], Pos{}, false, false};
+            L.move_windows.push_back(&window);
+        }
+        struct WindowGuard {
+            Level& L; std::unordered_map<Pos, Level::MoveEntry, PosHash>& w; bool on;
+            ~WindowGuard() {
+                if (!on) return;
+                L.move_windows.erase(std::find(L.move_windows.begin(), L.move_windows.end(), &w));
+                for (auto& kv : w) {
+                    const Level::MoveEntry& e = kv.second;
+                    if (!e.lost || !e.has_target) continue;
+                    auto it = L.moving.find(e.target);
+                    if (it != L.moving.end() && it->second.moved_state == e.state) it->second.moved_state = 0;
+                }
+            }
+        } guard{L, window, track};
         std::vector<int> removed;
         for (int k = (int)to_destroy.size() - 1; k >= 0; k--) {
             Pos p = to_destroy[k];
@@ -1313,6 +1350,7 @@ struct PistonBase : Behavior {
             MovingPiston m;
             m.pos = target; m.moved_state = moved_states[k]; m.direction = f; m.extending = extending; m.is_source = false;
             L.add_moving(m);
+            if (track) { window[src].target = target; window[src].has_target = true; }
             removed.push_back(st);
         }
         if (extending) {
