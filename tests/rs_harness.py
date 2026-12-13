@@ -75,6 +75,11 @@ class World:
             self.engine = RedstoneEngine(self.server)
         self.server.redstone_engine = self.engine
 
+    def rule(self, name, value):
+        """Switch a technical rule (world/tech_rules.py) on whichever engine runs."""
+        from world.tech_rules import rules_for
+        rules_for(self.server).set(name, value)
+
     def get(self, x, y, z):
         return self.storage.load_generated_chunk(x >> 4, z >> 4)[y + 64][z & 15][x & 15]
 

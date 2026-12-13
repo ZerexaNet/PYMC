@@ -38,6 +38,7 @@ from commands.vanilla.playsound import register as register_playsound
 from commands.vanilla.data import register as register_data
 from commands.vanilla.item import register as register_item
 from commands.vanilla.default_commands import register as register_default
+from commands.vanilla.techrule import register as register_techrule
 
 
 def register_all(manager):
@@ -92,6 +93,7 @@ def register_all(manager):
     register_playsound(manager)
     register_data(manager)
     register_item(manager)
+    register_techrule(manager)   # PyMC: technical (生电) rule switches
     
     # Default server commands (includes PyMC-specific commands like
     # entities, group, perm, defaultgamemode, and duplicates of some

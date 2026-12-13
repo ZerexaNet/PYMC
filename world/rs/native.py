@@ -27,7 +27,7 @@ from .core import DIRECTIONS, name_of
 
 logger = logging.getLogger("PyMC.红石")
 
-ABI_VERSION = 3
+ABI_VERSION = 4
 
 LOAD_CHUNK = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_uint16))
 CONTAINER_SIGNAL = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
@@ -103,6 +103,10 @@ def _declare(lib):
                                          ctypes.POINTER(d), i32p, i]
     lib.vrs_exposure.argtypes = [i, i32p, ctypes.POINTER(ctypes.c_void_p), i, i] + [d] * 9
     lib.vrs_exposure.restype = d
+    lib.vrs_set_rule.argtypes = [i, ctypes.c_int64]
+    lib.vrs_get_rule.argtypes = [i]
+    lib.vrs_get_rule.restype = ctypes.c_int64
+    lib.vrs_skipped_updates.restype = ctypes.c_int64
 
 
 def load_library():
@@ -232,7 +236,23 @@ class NativeRedstoneEngine(RedstoneEngine):
         lib.vrs_set_callbacks(*self._callbacks[:3])
         lib.vrs_set_hopper_callbacks(*self._callbacks[3:], bone_meal)
         self._block_names = self._registry_names()
+        # technical rules: the native engine keeps its own copy, pushed now and on every change
+        from ..tech_rules import RULES, rules_for
+        self.rules = rules_for(server)
+        for name in RULES:
+            self._apply_rule(name, self.rules[name])
+        self.rules.subscribe(self._apply_rule)
+        self._skipped_updates = 0
         self._load_ticks()
+
+    def _apply_rule(self, name, value):
+        from ..tech_rules import RULES
+        rule = RULES.get(name)
+        if rule is not None:
+            self.lib.vrs_set_rule(rule.native_id, int(value))
+
+    def close(self):
+        self.rules.unsubscribe(self._apply_rule)
 
     @staticmethod
     def _registry_names() -> dict:
@@ -494,6 +514,10 @@ class NativeRedstoneEngine(RedstoneEngine):
             lib.vrs_invalidate_all()
         if not lib.vrs_tick():
             logger.warning("Native redstone tick failed")
+        skipped = lib.vrs_skipped_updates()
+        if skipped != self._skipped_updates:
+            logger.warning(f"Too many chained neighbor updates. Skipped {skipped - self._skipped_updates} updates")
+            self._skipped_updates = skipped
         hoppers = self._hopper_positions()
         if hoppers:
             arr = (ctypes.c_int32 * (len(hoppers) * 3))(*chain.from_iterable(hoppers))

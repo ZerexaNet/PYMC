@@ -82,6 +82,12 @@ DEFAULT_CONFIG = {
     # Redstone
     "redstone-enabled": True,               # Enable redstone simulation
 
+    # 生电特性 (world/tech_rules.py, /techrule): defaults are vanilla 1.21.1
+    "max-chained-neighbor-updates": 1000000,  # vanilla key; update skipping past this, <0 = no limit
+    "tech-quasi-connectivity": True,         # QC for pistons / dispensers / droppers
+    "tech-zero-tick-pistons": True,          # fast retraction (0-tick pistons spit blocks)
+    "tech-piston-duplication": True,         # TNT / rail / carpet duplication
+
     # Fluids
     "fluid-flow-enabled": True,             # Enable water/lava flow simulation
 

@@ -894,6 +894,7 @@ class Tnt(Block):
     name = "minecraft:tnt"
 
     def _prime(self, level, pos):
+        level.note_block_lost(pos, level.get(pos))
         manager = getattr(level.server, "entity_manager", None)
         if manager is not None:
             manager.create_tnt(pos[0] + 0.5, pos[1], pos[2] + 0.5)
@@ -1013,7 +1014,8 @@ class Dispenser(Block):
         self.name = name
 
     def neighbor_changed(self, level, state, pos, source, from_pos, moved):
-        powered = level.has_neighbor_signal(pos) or level.has_neighbor_signal(rel(pos, "up"))
+        powered = level.has_neighbor_signal(pos) or (
+            level.rules["quasiConnectivity"] and level.has_neighbor_signal(rel(pos, "up")))
         triggered = prop(state, "triggered") == "true"
         if powered and not triggered:
             level.schedule_tick(pos, self.name, 4)

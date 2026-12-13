@@ -300,3 +300,90 @@ class TntDuplication(unittest.TestCase):
         w.tick(4)
         self.assertEqual(w.name(2, 65, 1), "tnt")                       # the block moved on
         self.assertEqual([e.kind for e in w.entities], ["tnt"])         # and a primed copy exists
+
+
+class TechnicalRules(unittest.TestCase):
+    """Every 生电 behaviour can be switched off (world/tech_rules.py); defaults stay vanilla."""
+
+    def _qc_piston(self, w):
+        w.set(0, 64, 0, S("piston", facing="east"))
+        w.set(0, 65, 0, S("glass"))
+        w.set(0, 65, 1, S("redstone_block"))
+        w.set(-1, 64, 0, S("dirt"))                                 # block update
+        w.tick(3)
+        return w.props(0, 64, 0)["extended"]
+
+    def test_quasi_connectivity_switch(self):
+        self.assertEqual(self._qc_piston(World()), "true")
+        w = World()
+        w.rule("quasiConnectivity", False)
+        self.assertEqual(self._qc_piston(w), "false")
+        w.rule("quasiConnectivity", True)
+        w.set(-1, 64, 0, S("air"))
+        w.tick(3)
+        self.assertEqual(w.props(0, 64, 0)["extended"], "true")    # switched back on at runtime
+
+    def test_dispenser_quasi_connectivity_switch(self):
+        w = World()
+        w.rule("quasiConnectivity", False)
+        w.set(0, 64, 0, S("dispenser", facing="east"))
+        w.set(0, 65, 0, S("glass"))
+        w.set(0, 66, 0, S("redstone_block"))
+        w.set(-1, 64, 0, S("dirt"))
+        self.assertEqual(w.props(0, 64, 0)["triggered"], "false")
+
+    def _zero_tick(self, w):
+        w.set(0, 64, 0, S("sticky_piston", facing="east"))
+        w.set(1, 64, 0, S("gold_block"))
+        w.set(0, 64, 1, S("redstone_block"))
+        w.tick(1)                                                   # extension started, not finished
+        w.set(0, 64, 1, S("air"))
+        w.tick(6)
+        return row(w, range(0, 3))
+
+    def test_zero_tick_switch(self):
+        self.assertEqual(self._zero_tick(World()), ["sticky_piston", "air", "gold_block"])   # spat out
+        w = World()
+        w.rule("zeroTickPistons", False)
+        self.assertEqual(self._zero_tick(w), ["sticky_piston", "gold_block", "air"])         # pulled back
+
+    def _tnt_duper(self, w):
+        w.set(0, 65, 0, S("sticky_piston", facing="east"))
+        w.set(1, 65, 0, S("slime_block"))
+        w.set(3, 65, 1, S("stone"))
+        w.set(2, 65, 1, S("dead_tube_coral_wall_fan", facing="west"))
+        w.set(1, 65, 1, S("tnt"))
+        w.poke(0, 65, 1, S("redstone_block"))
+        w.set(0, 66, 0, S("redstone_block"))
+        w.tick(4)
+
+    def test_piston_duplication_switch(self):
+        w = World()
+        w.rule("pistonDuplication", False)
+        self._tnt_duper(w)
+        self.assertEqual([e.kind for e in w.entities], ["tnt"])     # primed as usual
+        self.assertEqual(w.name(2, 65, 1), "air")                   # but no copy is placed
+        self.assertEqual(w.name(2, 65, 0), "slime_block")           # the rest still moves
+
+    def test_max_chained_neighbor_updates(self):
+        w = World()
+        w.rule("maxChainedNeighborUpdates", 0)                      # every update is skipped
+        w.set(0, 64, 0, S("redstone_lamp"))
+        w.set(1, 64, 0, S("redstone_block"))
+        self.assertEqual(w.props(0, 64, 0)["lit"], "false")
+        w.rule("maxChainedNeighborUpdates", -1)                     # unlimited
+        w.set(1, 65, 0, S("dirt"))
+        w.set(-1, 64, 0, S("dirt"))
+        self.assertEqual(w.props(0, 64, 0)["lit"], "true")
+
+    def test_rules_follow_config(self):
+        from world.tech_rules import TechRules
+        config = {"tech-quasi-connectivity": "false", "max-chained-neighbor-updates": "5"}
+        rules = TechRules(config)
+        self.assertFalse(rules["quasiConnectivity"])
+        self.assertTrue(rules["pistonDuplication"])
+        self.assertEqual(rules["maxChainedNeighborUpdates"], 5)
+        rules.set("pistonDuplication", "off")
+        self.assertIs(config["tech-piston-duplication"], False)
+        with self.assertRaises(ValueError):
+            rules.set("zeroTickPistons", "maybe")

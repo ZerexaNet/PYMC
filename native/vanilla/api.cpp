@@ -31,7 +31,7 @@ static std::recursive_mutex M;
 
 static Pos P(int x, int y, int z) { return Pos{x, y, z}; }
 
-VRS_API int vrs_version() { return 3; }
+VRS_API int vrs_version() { return 4; }
 
 VRS_API int vrs_init(const char* blocks_json) {
     LOCK;
@@ -63,8 +63,15 @@ VRS_API void vrs_reset() {
     L.moving.clear(); L.moving_order.clear();
     L.comparator_output.clear(); L.torch_toggles.clear();
     L.game_time = 0; L.depth = 0; L.should_signal = true;
+    L.chain_depth = 0; L.chain_count = 0; L.chain_skipped = 0; L.move_windows.clear();
     H->entities.clear(); H->changed.clear();
 }
+
+// technical rules (world/tech_rules.py): 0 QC, 1 0-tick pistons, 2 piston duplication,
+// 3 max chained neighbor updates. Returns 0 for an unknown rule.
+VRS_API int vrs_set_rule(int id, int64_t value) { LOCK; return G->set_rule(id, value) ? 1 : 0; }
+VRS_API int64_t vrs_get_rule(int id) { LOCK; return G->get_rule(id); }
+VRS_API int64_t vrs_skipped_updates() { LOCK; return G->chain_skipped; }
 
 VRS_API void vrs_set_callbacks(LoadChunkFn load, ContainerSignalFn signal, EntityCountFn entities) {
     LOCK;
@@ -93,6 +100,7 @@ VRS_API int vrs_get_block(int x, int y, int z) { LOCK; return G->raw(P(x, y, z))
 
 // --------------------------------------------------------------- stepping
 static int guarded(const std::function<void()>& fn) {
+    if (G) G->chain_depth = 0;      // every API call starts a new update chain
     try {
         fn();
         return 1;

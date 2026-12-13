@@ -597,7 +597,7 @@ struct RedstoneLamp : Behavior {
 struct Tnt : Behavior {
     int self;
     explicit Tnt(int s) : self(s) {}
-    void prime(Level& L, Pos pos) { L.effect(FX_PRIME_TNT, pos); L.remove_block(pos); }
+    void prime(Level& L, Pos pos) { L.note_block_lost(pos, L.get(pos)); L.effect(FX_PRIME_TNT, pos); L.remove_block(pos); }
     void on_place(Level& L, int, Pos pos, int old, bool) override {
         if (!L.is_block(old, self) && L.has_neighbor_signal(pos)) prime(L, pos);
     }
@@ -697,7 +697,7 @@ struct Dispenser : Behavior {
     bool dropper;
     Dispenser(int s, bool d) : self(s), dropper(d) {}
     void neighbor_changed(Level& L, int st, Pos pos, int, Pos, bool) override {
-        bool powered = L.has_neighbor_signal(pos) || L.has_neighbor_signal(pos.rel(UP));
+        bool powered = L.has_neighbor_signal(pos) || (L.rule_qc && L.has_neighbor_signal(pos.rel(UP)));
         bool triggered = prop_true(L, st, "triggered");
         if (powered && !triggered) {
             L.schedule_tick(pos, self, 4);
@@ -1209,6 +1209,7 @@ struct PistonBase : Behavior {
     bool neighbor_signal(Level& L, Pos pos, Dir f) {
         for (Dir d : DIRECTIONS) if (d != f && L.has_signal(pos.rel(d), d)) return true;
         if (L.has_signal(pos, DOWN)) return true;
+        if (!L.rule_qc) return false;
         Pos above = pos.rel(UP);
         for (Dir d : DIRECTIONS) if (d != DOWN && L.has_signal(above.rel(d), d)) return true;
         return false;
@@ -1221,6 +1222,13 @@ struct PistonBase : Behavior {
             StructureResolver r(L, pos, f, true);
             if (r.resolve()) L.block_event(pos, self, 0, (int)f);
         } else if (!powered && extended) {
+            if (!L.rule_zero_tick) {
+                auto head = L.moving.find(pos.rel(f));
+                if (head != L.moving.end() && head->second.is_source && head->second.extending && head->second.direction == f) {
+                    L.schedule_tick(pos, self, 1);     // still extending: retract after the push, no 0-tick
+                    return;
+                }
+            }
             Pos front2 = pos.rel(f, 2);
             int ev = 1;
             if (L.is_block(L.get(front2), L.B_MOVING_PISTON)) {
@@ -1234,6 +1242,8 @@ struct PistonBase : Behavior {
         }
     }
     void neighbor_changed(Level& L, int st, Pos pos, int, Pos, bool) override { check_if_extend(L, pos, st); }
+    // only scheduled while zeroTickPistons is off (deferred retraction)
+    void tick(Level& L, int st, Pos pos) override { check_if_extend(L, pos, st); }
     void on_place(Level& L, int st, Pos pos, int old, bool) override {
         if (L.bidx(old) != L.bidx(st) && !L.moving.count(pos)) check_if_extend(L, pos, st);
     }
@@ -1295,6 +1305,26 @@ struct PistonBase : Behavior {
         std::unordered_map<Pos, int, PosHash> vacated;
         for (size_t k = 0; k < to_push.size(); k++) vacated[to_push[k]] = moved_states[k];
         Dir dir = extending ? f : OPPD[f];
+        // pistonDuplication off: remember which captured blocks get primed / broken mid-move
+        std::unordered_map<Pos, Level::MoveEntry, PosHash> window;
+        bool track = !L.rule_piston_dup;
+        if (track) {
+            for (size_t k = 0; k < to_push.size(); k++) window[to_push[k]] = {moved_states[k], Pos{}, false, false};
+            L.move_windows.push_back(&window);
+        }
+        struct WindowGuard {
+            Level& L; std::unordered_map<Pos, Level::MoveEntry, PosHash>& w; bool on;
+            ~WindowGuard() {
+                if (!on) return;
+                L.move_windows.erase(std::find(L.move_windows.begin(), L.move_windows.end(), &w));
+                for (auto& kv : w) {
+                    const Level::MoveEntry& e = kv.second;
+                    if (!e.lost || !e.has_target) continue;
+                    auto it = L.moving.find(e.target);
+                    if (it != L.moving.end() && it->second.moved_state == e.state) it->second.moved_state = 0;
+                }
+            }
+        } guard{L, window, track};
         std::vector<int> removed;
         for (int k = (int)to_destroy.size() - 1; k >= 0; k--) {
             Pos p = to_destroy[k];
@@ -1313,6 +1343,7 @@ struct PistonBase : Behavior {
             MovingPiston m;
             m.pos = target; m.moved_state = moved_states[k]; m.direction = f; m.extending = extending; m.is_source = false;
             L.add_moving(m);
+            if (track) { window[src].target = target; window[src].has_target = true; }
             removed.push_back(st);
         }
         if (extending) {

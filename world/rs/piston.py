@@ -294,6 +294,8 @@ class PistonBase(Block):
                 return True
         if level.has_signal(pos, "down"):
             return True
+        if not level.rules["quasiConnectivity"]:
+            return False
         above = rel(pos, "up")
         for direction in DIRECTIONS:
             if direction != "down" and level.has_signal(rel(above, direction), direction):
@@ -308,6 +310,12 @@ class PistonBase(Block):
             if StructureResolver(level, pos, facing, True).resolve():
                 level.block_event(pos, self.name, 0, DATA_3D[facing])
         elif not powered and extended:
+            if not level.rules["zeroTickPistons"]:
+                head = level.moving_pistons.get(rel(pos, facing))
+                if head is not None and head.is_source and head.extending and head.direction == facing:
+                    # still extending: retract once the push is done instead of 0-ticking
+                    level.schedule_tick(pos, self.name, 1)
+                    return
             front2 = rel(pos, facing, 2)
             event = 1
             if name_of(level.get(front2)) == MOVING_PISTON:
@@ -318,6 +326,10 @@ class PistonBase(Block):
             level.block_event(pos, self.name, event, DATA_3D[facing])
 
     def neighbor_changed(self, level, state, pos, source, from_pos, moved):
+        self.check_if_extend(level, pos, state)
+
+    def tick(self, level, state, pos):
+        # only scheduled while zeroTickPistons is off (deferred retraction)
         self.check_if_extend(level, pos, state)
 
     def on_place(self, level, state, pos, old, moved):
@@ -389,6 +401,24 @@ class PistonBase(Block):
         vacated = {p: level.get(p) for p in to_push}          # HashMap<BlockPos, BlockState>
         insertion = list(to_push)
         direction = facing if extending else OPP[facing]
+        # pistonDuplication off: remember which captured blocks get primed / broken mid-move
+        window = None
+        if not level.rules["pistonDuplication"]:
+            window = {p: [moved_states[k], None, False] for k, p in enumerate(to_push)}
+            level._move_windows.append(window)
+        try:
+            return self._move_blocks(level, pos, facing, extending, head_pos, to_push, to_destroy,
+                                     moved_states, vacated, insertion, direction, window)
+        finally:
+            if window is not None:
+                level._move_windows.remove(window)
+                for source, (state, target, lost) in window.items():
+                    entity = level.moving_pistons.get(target) if lost and target is not None else None
+                    if entity is not None and entity.moved_state == state:
+                        entity.moved_state = AIR       # the original is gone: no copy
+
+    def _move_blocks(self, level, pos, facing, extending, head_pos, to_push, to_destroy,
+                     moved_states, vacated, insertion, direction, window) -> bool:
         removed_states = []
         for p in reversed(to_destroy):
             state = level.get(p)
@@ -403,6 +433,8 @@ class PistonBase(Block):
             moving = with_props(default_state(MOVING_PISTON), facing=facing)
             level.set_block(target, moving, UPDATE_INVISIBLE | UPDATE_MOVE_BY_PISTON)
             level.moving_pistons[target] = MovingPiston(target, moved_states[k], facing, extending, False)
+            if window is not None:
+                window[source][1] = target
             removed_states.append(state)
         if extending:
             kind = "sticky" if self.sticky else "normal"

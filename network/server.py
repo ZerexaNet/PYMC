@@ -81,6 +81,9 @@ class MinecraftServer:
     def __init__(self, config: dict, config_path: str = "server.properties"):
         self.config = config
         self.config_path = config_path
+        # 生电特性开关 (/techrule)，红石引擎 (Python 与 C++) 共用
+        from world.tech_rules import TechRules
+        self.tech_rules = TechRules(config)
         self.host = str(config.get("server-ip", "") or "")
         self.port = config.get("server-port", 25565)
         self.motd = config.get("motd", "A Minecraft Server")

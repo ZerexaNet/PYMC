@@ -1,5 +1,15 @@
 # 更新日志
 
+## 未发布
+
+### 生电特性开关
+- 新增 `/techrule [特性] [值|default]`（需要 gamerule 权限）和 server.properties 配置项，默认值都是原版 1.21.1 行为，可单独关闭：
+  - `quasiConnectivity` / `tech-quasi-connectivity`：活塞、粘性活塞、发射器、投掷器的准连接（BUD）。
+  - `zeroTickPistons` / `tech-zero-tick-pistons`：0t 活塞（快速收回、粘性活塞吐方块）；关闭后活塞等推出完成再收回。
+  - `pistonDuplication` / `tech-piston-duplication`：TNT、铁轨、地毯复制机；关闭后推动中被点燃/破坏的方块不会再被放到新位置（类似 Paper 的 `allow-piston-duplication`）。
+  - `maxChainedNeighborUpdates` / `max-chained-neighbor-updates`（原版配置项）：连锁方块更新上限，超过后跳过剩余更新（更新跳过），负数为不限。
+- 修复启用 C++ 原生引擎后生电特性无法开关的问题：规则现在由 Python 和 C++ 引擎共用，启动时与每次修改时都会通过 `vrs_set_rule` 同步到 C++ 引擎，运行中切换立即生效。原生库 ABI 升到 4，旧的库会被忽略并自动重新编译。
+
 ## 1.2.1
 
 ### 合成与掉落
