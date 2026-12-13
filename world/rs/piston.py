@@ -11,11 +11,12 @@ straight from the vanilla code paths reproduced here.
 
 from __future__ import annotations
 
-from .blocks import Block, destroy_speed, is_face_sturdy
+from .. import tech_features
+from .blocks import Block, destroy_speed
 from .core import (
-    AIR, DATA_3D, DIRECTIONS, FROM_3D, OPP, SHAPE_ORDER, UPDATE_ALL, UPDATE_CLIENTS,
-    UPDATE_INVISIBLE, UPDATE_KNOWN_SHAPE, UPDATE_MOVE_BY_PISTON, UPDATE_NEIGHBORS,
-    default_state, java_hash_order, name_of, prop, rel, with_props,
+    AIR, DATA_3D, DIRECTIONS, FROM_3D, OPP, UPDATE_ALL, UPDATE_CLIENTS, UPDATE_INVISIBLE,
+    UPDATE_KNOWN_SHAPE, UPDATE_MOVE_BY_PISTON, default_state, java_hash_order,
+    name_of, prop, rel, with_props,
 )
 
 MOVING_PISTON = "minecraft:moving_piston"
@@ -64,10 +65,19 @@ def push_reaction(state) -> str:
         return "block"
     if short.endswith(_PUSH_ONLY):
         return "push_only"
+    if short.endswith("_carpet"):
+        return "normal" if tech_features.enabled("carpet-duping") else "destroy"
     if short in _DESTROY_NAMES or short.endswith(_DESTROY_SUFFIXES):
         return "destroy"
     if short.endswith("rail"):
-        return "normal"   # rails can be pushed (rail-based TNT dupers)
+        # rails can be pushed (rail-based TNT dupers); 关闭铁轨复制后推动即破坏
+        return "normal" if tech_features.enabled("rail-duplication") else "destroy"
+    if short.endswith("_carpet") or short == "moss_carpet":
+        # 关闭地毯复制后恢复破坏反应; 开启时可被推动 (地毯复制机)
+        return "normal" if tech_features.enabled("carpet-duping") else "destroy"
+    if short in ("sand", "red_sand", "gravel", "anvil", "chipped_anvil", "damaged_anvil") \
+            or short.endswith("_concrete_powder"):
+        return "normal" if tech_features.enabled("gravity-block-duping") else "destroy"
     if short.endswith("_coral_fan") or short.endswith("_coral_wall_fan"):
         return "normal"   # vanilla: coral fans can be pushed (MC-133541), the base of TNT dupers
     from ..block_shapes import no_collision_states
@@ -294,7 +304,7 @@ class PistonBase(Block):
                 return True
         if level.has_signal(pos, "down"):
             return True
-        if not level.rules["quasiConnectivity"]:
+        if not tech_features.enabled("quasi-connectivity"):
             return False
         above = rel(pos, "up")
         for direction in DIRECTIONS:
@@ -310,12 +320,14 @@ class PistonBase(Block):
             if StructureResolver(level, pos, facing, True).resolve():
                 level.block_event(pos, self.name, 0, DATA_3D[facing])
         elif not powered and extended:
-            if not level.rules["zeroTickPistons"]:
+            if not tech_features.enabled("zero-tick-piston"):
                 head = level.moving_pistons.get(rel(pos, facing))
                 if head is not None and head.is_source and head.extending and head.direction == facing:
                     # still extending: retract once the push is done instead of 0-ticking
                     level.schedule_tick(pos, self.name, 1)
                     return
+                level.block_event(pos, self.name, 1, DATA_3D[facing])     # never a fast retraction
+                return
             front2 = rel(pos, facing, 2)
             event = 1
             if name_of(level.get(front2)) == MOVING_PISTON:
@@ -329,7 +341,7 @@ class PistonBase(Block):
         self.check_if_extend(level, pos, state)
 
     def tick(self, level, state, pos):
-        # only scheduled while zeroTickPistons is off (deferred retraction)
+        # only scheduled while zero-tick-piston is off (deferred retraction)
         self.check_if_extend(level, pos, state)
 
     def on_place(self, level, state, pos, old, moved):
@@ -401,9 +413,9 @@ class PistonBase(Block):
         vacated = {p: level.get(p) for p in to_push}          # HashMap<BlockPos, BlockState>
         insertion = list(to_push)
         direction = facing if extending else OPP[facing]
-        # pistonDuplication off: remember which captured blocks get primed / broken mid-move
+        # tnt-duplication off: remember which captured blocks get primed / broken mid-move
         window = None
-        if not level.rules["pistonDuplication"]:
+        if not tech_features.enabled("tnt-duplication"):
             window = {p: [moved_states[k], None, False] for k, p in enumerate(to_push)}
             level._move_windows.append(window)
         try:

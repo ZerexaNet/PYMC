@@ -12,6 +12,7 @@ import json
 from functools import lru_cache
 
 from ..chunk_io import STATE_ID_TO_BLOCK
+from .. import tech_features
 from .core import (
     AIR, AXIS, CLOCKWISE, COUNTER_CLOCKWISE, DIRECTIONS, EXTREMELY_HIGH, HIGH, HORIZONTAL,
     NORMAL, OPP, UPDATE_ALL, UPDATE_CLIENTS, UPDATE_INVISIBLE, UPDATE_KNOWN_SHAPE,
@@ -77,10 +78,6 @@ def is_face_sturdy(state: int, face: str) -> bool:
         return (face == "up" and p.get("half") == "top") or (face == "down" and p.get("half") == "bottom") \
             or face == p.get("facing")
     return False
-
-
-def is_signal_source_name(name: str) -> bool:
-    return name in SIGNAL_SOURCES
 
 
 def is_diode(state: int) -> bool:
@@ -1015,7 +1012,8 @@ class Dispenser(Block):
 
     def neighbor_changed(self, level, state, pos, source, from_pos, moved):
         powered = level.has_neighbor_signal(pos) or (
-            level.rules["quasiConnectivity"] and level.has_neighbor_signal(rel(pos, "up")))
+            tech_features.enabled("quasi-connectivity")
+            and level.has_neighbor_signal(rel(pos, "up")))
         triggered = prop(state, "triggered") == "true"
         if powered and not triggered:
             level.schedule_tick(pos, self.name, 4)

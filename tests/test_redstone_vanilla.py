@@ -303,7 +303,11 @@ class TntDuplication(unittest.TestCase):
 
 
 class TechnicalRules(unittest.TestCase):
-    """Every 生电 behaviour can be switched off (world/tech_rules.py); defaults stay vanilla."""
+    """Every 生电 behaviour can be switched off (world/tech_features.py); every test also runs on the C++ engine; defaults stay vanilla."""
+
+    def tearDown(self):
+        from world import tech_features
+        tech_features.reset()
 
     def _qc_piston(self, w):
         w.set(0, 64, 0, S("piston", facing="east"))
@@ -316,16 +320,16 @@ class TechnicalRules(unittest.TestCase):
     def test_quasi_connectivity_switch(self):
         self.assertEqual(self._qc_piston(World()), "true")
         w = World()
-        w.rule("quasiConnectivity", False)
+        w.rule("quasi-connectivity", False)
         self.assertEqual(self._qc_piston(w), "false")
-        w.rule("quasiConnectivity", True)
+        w.rule("quasi-connectivity", True)
         w.set(-1, 64, 0, S("air"))
         w.tick(3)
         self.assertEqual(w.props(0, 64, 0)["extended"], "true")    # switched back on at runtime
 
     def test_dispenser_quasi_connectivity_switch(self):
         w = World()
-        w.rule("quasiConnectivity", False)
+        w.rule("quasi-connectivity", False)
         w.set(0, 64, 0, S("dispenser", facing="east"))
         w.set(0, 65, 0, S("glass"))
         w.set(0, 66, 0, S("redstone_block"))
@@ -344,7 +348,7 @@ class TechnicalRules(unittest.TestCase):
     def test_zero_tick_switch(self):
         self.assertEqual(self._zero_tick(World()), ["sticky_piston", "air", "gold_block"])   # spat out
         w = World()
-        w.rule("zeroTickPistons", False)
+        w.rule("zero-tick-piston", False)
         self.assertEqual(self._zero_tick(w), ["sticky_piston", "gold_block", "air"])         # pulled back
 
     def _tnt_duper(self, w):
@@ -359,7 +363,7 @@ class TechnicalRules(unittest.TestCase):
 
     def test_piston_duplication_switch(self):
         w = World()
-        w.rule("pistonDuplication", False)
+        w.rule("tnt-duplication", False)
         self._tnt_duper(w)
         self.assertEqual([e.kind for e in w.entities], ["tnt"])     # primed as usual
         self.assertEqual(w.name(2, 65, 1), "air")                   # but no copy is placed
@@ -367,23 +371,55 @@ class TechnicalRules(unittest.TestCase):
 
     def test_max_chained_neighbor_updates(self):
         w = World()
-        w.rule("maxChainedNeighborUpdates", 0)                      # every update is skipped
+        w.rule("max-chained-neighbor-updates", 0)                      # every update is skipped
         w.set(0, 64, 0, S("redstone_lamp"))
         w.set(1, 64, 0, S("redstone_block"))
         self.assertEqual(w.props(0, 64, 0)["lit"], "false")
-        w.rule("maxChainedNeighborUpdates", -1)                     # unlimited
+        w.rule("max-chained-neighbor-updates", -1)                     # unlimited
         w.set(1, 65, 0, S("dirt"))
         w.set(-1, 64, 0, S("dirt"))
         self.assertEqual(w.props(0, 64, 0)["lit"], "true")
 
-    def test_rules_follow_config(self):
-        from world.tech_rules import TechRules
-        config = {"tech-quasi-connectivity": "false", "max-chained-neighbor-updates": "5"}
-        rules = TechRules(config)
-        self.assertFalse(rules["quasiConnectivity"])
-        self.assertTrue(rules["pistonDuplication"])
-        self.assertEqual(rules["maxChainedNeighborUpdates"], 5)
-        rules.set("pistonDuplication", "off")
-        self.assertIs(config["tech-piston-duplication"], False)
+    def test_bud_switch(self):
+        w = World()
+        w.rule("bud-switch", False)
+        w.set(0, 64, 0, S("piston", facing="east"))
+        w.set(0, 65, 0, S("glass"))
+        w.set(0, 65, 1, S("redstone_block"))                       # QC power, no update for the piston
+        w.tick(3)
+        self.assertEqual(w.props(0, 64, 0)["extended"], "true")    # nearby update re-checked it
+
+    def test_push_switches(self):
+        def push(block):
+            w = World()
+            w.set(0, 64, 0, S("piston", facing="east"))
+            w.set(1, 64, 0, S(block))
+            w.set(0, 64, 1, S("redstone_block"))
+            w.tick(3)
+            return w.name(2, 64, 0)
+        self.assertEqual([push("rail"), push("red_carpet"), push("sand")], ["rail", "red_carpet", "sand"])
+        for key in ("rail-duplication", "carpet-duping", "gravity-block-duping"):
+            World().rule(key, False)
+        self.assertEqual([push("rail"), push("red_carpet"), push("sand")], ["air", "air", "air"])
+
+    def test_switches_follow_config(self):
+        from world import tech_features
+        tech_features.apply_config({"quasi-connectivity": False, "max-chained-neighbor-updates": "5"})
+        self.assertFalse(tech_features.enabled("quasi-connectivity"))
+        self.assertTrue(tech_features.enabled("tnt-duplication"))
+        self.assertEqual(tech_features.limit("max-chained-neighbor-updates"), 5)
         with self.assertRaises(ValueError):
-            rules.set("zeroTickPistons", "maybe")
+            tech_features.set_value("zero-tick-piston", "maybe")
+
+    def test_native_engine_gets_switches(self):
+        from world.rs.native import NativeRedstoneEngine, native_available
+        if not native_available():
+            self.skipTest("native engine not built")
+        from world import tech_features
+        w = World(native=True)
+        self.assertIsInstance(w.engine, NativeRedstoneEngine)
+        w.rule("quasi-connectivity", False)
+        w.rule("max-chained-neighbor-updates", 7)
+        lib = w.engine.lib
+        self.assertEqual(lib.vrs_get_rule(tech_features.NATIVE_IDS["quasi-connectivity"]), 0)
+        self.assertEqual(lib.vrs_get_rule(tech_features.NATIVE_IDS["max-chained-neighbor-updates"]), 7)

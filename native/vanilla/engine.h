@@ -7,7 +7,7 @@
 //   block events, moving-piston block entities.
 // Quasi-connectivity, BUD, 0-tick and TNT duplication emerge from it; each of
 // them can be switched off through the technical rules (vrs_set_rule, kept in
-// step with world/tech_rules.py by the Python side).
+// step with world/tech_features.py by the Python side).
 // ============================================================
 #pragma once
 
@@ -109,6 +109,7 @@ struct Behavior {
     virtual int update_shape(Level&, int state, Dir, int, Pos, Pos) { return state; }
     virtual void update_indirect_neighbour_shapes(Level&, int, Pos, int, int) {}
     virtual void tick(Level&, int, Pos) {}
+    virtual void bud_recheck(Level&, int, Pos) {}     // pistons: re-check power (bud-switch off)
     virtual bool use(Level&, int, Pos) { return false; }
     virtual bool trigger_event(Level&, int, Pos, int, int) { return false; }
     virtual int get_signal(Level&, int, Pos, Dir) { return 0; }
@@ -179,10 +180,12 @@ public:
     int depth = 0;
     static const int MAX_DEPTH = 6000;
 
-    // technical rules (world/tech_rules.py); defaults are vanilla
+    // 生电 switches (world/tech_features.py, NATIVE_IDS); defaults are vanilla
     enum { RULE_QUASI_CONNECTIVITY = 0, RULE_ZERO_TICK_PISTONS = 1, RULE_PISTON_DUPLICATION = 2,
-           RULE_MAX_CHAINED_UPDATES = 3, RULE_COUNT = 4 };
-    bool rule_qc = true, rule_zero_tick = true, rule_piston_dup = true;
+           RULE_MAX_CHAINED_UPDATES = 3, RULE_BUD = 4, RULE_RAIL_DUP = 5, RULE_CARPET_DUP = 6,
+           RULE_GRAVITY_DUP = 7, RULE_COUNT = 8 };
+    bool rule_qc = true, rule_zero_tick = true, rule_piston_dup = true, rule_bud = true,
+         rule_rail_dup = true, rule_carpet_dup = true, rule_gravity_dup = true;
     int64_t rule_max_chained = 1000000;
     bool set_rule(int id, int64_t value) {
         switch (id) {
@@ -190,6 +193,10 @@ public:
             case RULE_ZERO_TICK_PISTONS: rule_zero_tick = value != 0; return true;
             case RULE_PISTON_DUPLICATION: rule_piston_dup = value != 0; return true;
             case RULE_MAX_CHAINED_UPDATES: rule_max_chained = value; return true;
+            case RULE_BUD: rule_bud = value != 0; return true;
+            case RULE_RAIL_DUP: rule_rail_dup = value != 0; return true;
+            case RULE_CARPET_DUP: rule_carpet_dup = value != 0; return true;
+            case RULE_GRAVITY_DUP: rule_gravity_dup = value != 0; return true;
         }
         return false;
     }
@@ -199,9 +206,16 @@ public:
             case RULE_ZERO_TICK_PISTONS: return rule_zero_tick;
             case RULE_PISTON_DUPLICATION: return rule_piston_dup;
             case RULE_MAX_CHAINED_UPDATES: return rule_max_chained;
+            case RULE_BUD: return rule_bud;
+            case RULE_RAIL_DUP: return rule_rail_dup;
+            case RULE_CARPET_DUP: return rule_carpet_dup;
+            case RULE_GRAVITY_DUP: return rule_gravity_dup;
         }
         return -1;
     }
+    // bud-switch off: pistons near any block update re-check their power (same scan order as Python)
+    bool bud_rechecking = false;
+    void bud_switch_recheck(Pos pos);
 
     // CollectingNeighborUpdater: entries in one chain, counted against max-chained-neighbor-updates
     int chain_depth = 0;
@@ -217,7 +231,7 @@ public:
     }
     void chain_exit() { chain_depth--; }
 
-    // piston moves in progress while pistonDuplication is off: captured source -> entry
+    // piston moves in progress while tnt-duplication is off: captured source -> entry
     struct MoveEntry { int state; Pos target; bool has_target, lost; };
     std::vector<std::unordered_map<Pos, MoveEntry, PosHash>*> move_windows;
 
@@ -377,6 +391,7 @@ public:
     void update_neighbors_at(Pos pos, int source) {
         if (!chain_enter()) return;
         for (Dir d : UPDATE_ORDER) neighbor_changed_raw(pos.rel(d), source, pos);
+        bud_switch_recheck(pos);
         chain_exit();
     }
     void update_neighbors_at_except(Pos pos, int source, Dir skip) {
@@ -554,5 +569,20 @@ public:
         tick_block_entities();
     }
 };
+
+inline void Level::bud_switch_recheck(Pos pos) {
+    if (rule_bud || bud_rechecking) return;
+    bud_rechecking = true;
+    for (int dx = -2; dx <= 2; dx++)
+        for (int dy = -2; dy <= 2; dy++)
+            for (int dz = -2; dz <= 2; dz++) {
+                Pos p{pos.x + dx, pos.y + dy, pos.z + dz};
+                int st = raw(p);
+                if (st < 0) continue;
+                int b = bidx(st);
+                if (b == B_PISTON || b == B_STICKY_PISTON) beh(st).bud_recheck(*this, st, p);
+            }
+    bud_rechecking = false;
+}
 
 }  // namespace vrs

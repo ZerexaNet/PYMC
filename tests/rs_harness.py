@@ -60,6 +60,9 @@ class World:
                                   get_entity=lambda eid: next((e for e in self.entities
                                                                if getattr(e, "entity_id", None) == eid), None),
                                   add_entity=lambda e: self.entities.append(e),
+                                  of_kind=lambda kind: [e for e in self.entities
+                                                        if getattr(e, "kind", None) == kind and getattr(e, "alive", True)],
+                                  tick_stamp=0,
                                   create_tnt=lambda x, y, z, *a, **k: self.entities.append(
                                       SimpleNamespace(kind="tnt", x=x, y=y, z=z, metadata={})),
                                   create_item=create_item)
@@ -76,9 +79,9 @@ class World:
         self.server.redstone_engine = self.engine
 
     def rule(self, name, value):
-        """Switch a technical rule (world/tech_rules.py) on whichever engine runs."""
-        from world.tech_rules import rules_for
-        rules_for(self.server).set(name, value)
+        """Switch a 生电 switch (world/tech_features.py) on whichever engine runs."""
+        from world import tech_features
+        tech_features.set_value(name, value)
 
     def get(self, x, y, z):
         return self.storage.load_generated_chunk(x >> 4, z >> 4)[y + 64][z & 15][x & 15]
@@ -107,5 +110,7 @@ class World:
         return self.engine.on_player_interact(x, y, z, None)
 
     def tick(self, n=1):
+        from world.block_behavior import tick_brewing_stands
         for _ in range(n):
             self.engine.tick()
+            tick_brewing_stands(self.server)

@@ -2,7 +2,8 @@
 Native (C++) vanilla engine: block updates / redstone, hoppers and explosions.
 
 native/vanilla is a line-by-line port of world/rs (same update order, same
-quasi-connectivity, BUD, 0-tick and TNT-duplication behaviour) and adds the
+quasi-connectivity, BUD, 0-tick and TNT-duplication behaviour, each switchable
+through world/tech_features.py) and adds the
 vanilla hopper block entity. NativeRedstoneEngine has the same interface as
 RedstoneEngine; the Python engine stays as the fallback and as the reference
 the native one is tested against (tests/test_native_engine.py).
@@ -23,11 +24,11 @@ from itertools import chain
 from pathlib import Path
 
 from . import RedstoneEngine, _holds_placeable_item, registry
-from .core import DIRECTIONS, name_of
+from .core import name_of
 
 logger = logging.getLogger("PyMC.红石")
 
-ABI_VERSION = 4
+ABI_VERSION = 7
 
 LOAD_CHUNK = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_uint16))
 CONTAINER_SIGNAL = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
@@ -89,6 +90,7 @@ def _declare(lib):
     i, i32p, d = ctypes.c_int, ctypes.POINTER(ctypes.c_int32), ctypes.c_double
     lib.vrs_init.argtypes = [ctypes.c_char_p]
     lib.vrs_set_callbacks.argtypes = [LOAD_CHUNK, CONTAINER_SIGNAL, ENTITY_COUNT]
+    lib.vrs_set_chunk_limit.argtypes = [i]
     lib.vrs_set_hopper_callbacks.argtypes = [INV_GET, CAN_PLACE, TAKE, GIVE, PICKUP, COMPOST, i]
     lib.vrs_tick_hopper_minecarts.argtypes = [i32p, ctypes.POINTER(d), ctypes.POINTER(ctypes.c_uint8), i]
     for name in ("vrs_drain_changes", "vrs_drain_effects", "vrs_drain_actions", "vrs_drain_hopper_changes",
@@ -107,6 +109,13 @@ def _declare(lib):
     lib.vrs_get_rule.argtypes = [i]
     lib.vrs_get_rule.restype = ctypes.c_int64
     lib.vrs_skipped_updates.restype = ctypes.c_int64
+    vp = ctypes.c_void_p
+    lib.vrs_light_set_tables.argtypes = [vp, vp, i]
+    lib.vrs_light_compute.argtypes = [vp, i, vp, vp]
+    lib.vrs_biome_create.argtypes = [ctypes.POINTER(d), i, ctypes.c_char_p]
+    lib.vrs_biome_create.restype = vp
+    lib.vrs_biome_destroy.argtypes = [vp]
+    lib.vrs_biome_sections.argtypes = [vp, i, i, ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32)]
 
 
 def load_library():
@@ -210,7 +219,7 @@ def _chunk_set(get_chunk, x: float, y: float, z: float, reach: float):
 class NativeRedstoneEngine(RedstoneEngine):
     """RedstoneEngine on top of native/vanilla (plus vanilla hoppers)."""
 
-    REFRESH_TICKS = 100     # re-read chunks from storage this often (writes that bypass the engine)
+    DEFAULT_CHUNK_LIMIT = 256   # chunks kept in the C++ mirror (about 196 KB each)
 
     def __init__(self, server):
         lib = load_library()
@@ -225,7 +234,6 @@ class NativeRedstoneEngine(RedstoneEngine):
         self.block_actions: list = []
         self._item_keys: dict = {}
         self._item_proto: list = [None]
-        self._ticks_since_refresh = 0
         self._buf = (ctypes.c_int32 * (6 * 4096))()
         from ..inventory import ItemStack
         bone_meal = self._item_key(ItemStack("minecraft:bone_meal", 1))
@@ -234,25 +242,23 @@ class NativeRedstoneEngine(RedstoneEngine):
                            CAN_PLACE(self._cb_can_place), TAKE(self._cb_take), GIVE(self._cb_give),
                            PICKUP(self._cb_pickup), COMPOST(self._cb_compost))
         lib.vrs_set_callbacks(*self._callbacks[:3])
+        limit = int(server.config.get("redstone-chunk-cache", self.DEFAULT_CHUNK_LIMIT)) \
+            if isinstance(getattr(server, "config", None), dict) else self.DEFAULT_CHUNK_LIMIT
+        lib.vrs_set_chunk_limit(limit)
         lib.vrs_set_hopper_callbacks(*self._callbacks[3:], bone_meal)
         self._block_names = self._registry_names()
-        # technical rules: the native engine keeps its own copy, pushed now and on every change
-        from ..tech_rules import RULES, rules_for
-        self.rules = rules_for(server)
-        for name in RULES:
-            self._apply_rule(name, self.rules[name])
-        self.rules.subscribe(self._apply_rule)
+        # 生电开关: the native engine keeps its own copy, pushed now and on every change
+        from .. import tech_features
+        for name in tech_features.names():
+            self._apply_rule(name, tech_features.get(name))
+        tech_features.subscribe(self._apply_rule)
         self._skipped_updates = 0
         self._load_ticks()
 
     def _apply_rule(self, name, value):
-        from ..tech_rules import RULES
-        rule = RULES.get(name)
-        if rule is not None:
-            self.lib.vrs_set_rule(rule.native_id, int(value))
-
-    def close(self):
-        self.rules.unsubscribe(self._apply_rule)
+        from ..tech_features import NATIVE_IDS
+        if name in NATIVE_IDS:
+            self.lib.vrs_set_rule(NATIVE_IDS[name], int(value))
 
     @staticmethod
     def _registry_names() -> dict:
@@ -508,10 +514,6 @@ class NativeRedstoneEngine(RedstoneEngine):
 
     def tick(self):
         lib = self.lib
-        self._ticks_since_refresh += 1
-        if self._ticks_since_refresh >= self.REFRESH_TICKS:
-            self._ticks_since_refresh = 0
-            lib.vrs_invalidate_all()
         if not lib.vrs_tick():
             logger.warning("Native redstone tick failed")
         skipped = lib.vrs_skipped_updates()
@@ -558,9 +560,6 @@ class NativeRedstoneEngine(RedstoneEngine):
 
     def invalidate_chunk(self, cx: int, cz: int):
         self.lib.vrs_invalidate_chunk(int(cx), int(cz))
-
-    def invalidate_all(self):
-        self.lib.vrs_invalidate_all()
 
     def on_container_changed(self, x: int, y: int, z: int):
         self.lib.vrs_container_changed(int(x), int(y), int(z))
@@ -752,7 +751,11 @@ def _plate_count(server, x, y, z, mode) -> int:
 
 
 def create_engine(server):
-    """The native engine when it can be loaded, the Python reference engine otherwise."""
+    """The native engine when it can be loaded, the Python reference engine otherwise.
+
+    Both support every 生电 switch (world/tech_features.py), so switching one
+    off no longer forces the Python engine.
+    """
     if load_library() is not None:
         try:
             return NativeRedstoneEngine(server)

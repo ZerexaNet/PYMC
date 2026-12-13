@@ -50,10 +50,9 @@ DEFAULT_CONFIG = {
 
     # ---- PyMC 扩展 ----
     "debug": False,                         # 输出 DEBUG 级别日志
-    "web-admin-enabled": True,
-    "web-admin-host": "127.0.0.1",
-    "web-admin-port": 25568,
-    "web-admin-allow-remote": False,
+    "chunk-decode-cache": 64,               # 解码后的区块缓存数量 (每个约 1.2 MB)
+    "redstone-chunk-cache": 256,            # 原生红石引擎保留在内存中的区块数 (每个约 196 KB)
+    "anvil-too-expensive-limit": True,      # 铁砧费用达到 40 级时不能取 (原版); 关闭后不限制费用
     "permissions-file": "permissions.json",
     "chunk-generation-multithreading": False,
     "chunk-generation-workers": 0,
@@ -82,14 +81,19 @@ DEFAULT_CONFIG = {
     # Redstone
     "redstone-enabled": True,               # Enable redstone simulation
 
-    # 生电特性 (world/tech_rules.py, /techrule): defaults are vanilla 1.21.1
-    "max-chained-neighbor-updates": 1000000,  # vanilla key; update skipping past this, <0 = no limit
-    "tech-quasi-connectivity": True,         # QC for pistons / dispensers / droppers
-    "tech-zero-tick-pistons": True,          # fast retraction (0-tick pistons spit blocks)
-    "tech-piston-duplication": True,         # TNT / rail / carpet duplication
-
     # Fluids
     "fluid-flow-enabled": True,             # Enable water/lava flow simulation
+
+    # 生电特性开关 (默认 true = 原版行为; 关闭后真正禁用对应机制, Python 与
+    # C++ 红石引擎都支持, 可用 /techrule 运行中切换, 见 world/tech_features.py)
+    "tnt-duplication": True,                # TNT 复制
+    "quasi-connectivity": True,             # 准连接
+    "bud-switch": True,                     # BUD
+    "zero-tick-piston": True,               # 0t 活塞
+    "rail-duplication": True,               # 铁轨复制 (铁轨可被活塞推动)
+    "carpet-duping": True,                  # 地毯复制 (地毯可被活塞推动)
+    "gravity-block-duping": True,           # 重力方块复制 (沙/砂砾等可被活塞推动)
+    "max-chained-neighbor-updates": 1000000,  # 原版: 连锁更新上限, 超过后跳过剩余更新, <0 = 不限
 
     # Mod and plugin directories
     "mods-directory": "mods",               # Directory for PYMC native Python mods

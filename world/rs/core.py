@@ -175,14 +175,12 @@ class Level:
         self.moving_pistons: dict = {}          # pos -> MovingPiston
         self.comparator_output: dict = {}       # pos -> int
         self.blocks = None                      # set by the engine: name -> behaviour
-        # toggleable technical behaviour (world/tech_rules.py)
-        from ..tech_rules import rules_for
-        self.rules = rules_for(server)
+        self._bud_recheck = False
         # CollectingNeighborUpdater: updates in one chain, counted against max-chained-neighbor-updates
         self._chain_depth = 0
         self._chain_count = 0
         self._chain_warned = False
-        # piston moves in progress (pistonDuplication off): captured source -> [state, target, lost]
+        # piston moves in progress (tnt-duplication off): captured source -> [state, target, lost]
         self._move_windows: list = []
 
     # ------------------------------------------------------------ storage
@@ -210,9 +208,6 @@ class Level:
     def get(self, pos) -> int:
         state = self.raw(pos)
         return 0 if state is None else state
-
-    def is_loaded(self, pos) -> bool:
-        return self.raw(pos) is not None
 
     def _write(self, pos, state: int) -> bool:
         x, y, z = pos
@@ -302,7 +297,8 @@ class Level:
         if self._chain_depth == 0:
             self._chain_count = 0
             self._chain_warned = False
-        limit = self.rules.get("maxChainedNeighborUpdates", 1000000)
+        from .. import tech_features
+        limit = tech_features.limit("max-chained-neighbor-updates")
         skip = 0 <= limit <= self._chain_count
         self._chain_count += 1
         if skip:
@@ -315,6 +311,23 @@ class Level:
 
     def _chain_exit(self):
         self._chain_depth -= 1
+
+    def _bud_switch_recheck(self, pos):
+        """bud-switch off: pistons near any block update re-check their power (no BUD)."""
+        from .. import tech_features
+        if tech_features.enabled("bud-switch") or self._bud_recheck:
+            return
+        self._bud_recheck = True
+        try:
+            for dx in (-2, -1, 0, 1, 2):
+                for dy in (-2, -1, 0, 1, 2):
+                    for dz in (-2, -1, 0, 1, 2):
+                        p = (pos[0] + dx, pos[1] + dy, pos[2] + dz)
+                        state = self.raw(p)
+                        if state is not None and name_of(state) in ("minecraft:piston", "minecraft:sticky_piston"):
+                            self.block(state).check_if_extend(self, p, state)
+        finally:
+            self._bud_recheck = False
 
     def _neighbor_changed(self, pos, source_block: str, from_pos, moved: bool = False):
         state = self.raw(pos)
@@ -336,6 +349,7 @@ class Level:
         try:
             for direction in UPDATE_ORDER:
                 self._neighbor_changed(rel(pos, direction), source_block, pos)
+            self._bud_switch_recheck(pos)
         finally:
             self._chain_exit()
 
