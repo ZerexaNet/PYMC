@@ -93,7 +93,10 @@ _PROBE_ITEM = {
 }
 _PROBE_PROPS = {"sweet_berry_bush": {"age": "3"}, "cave_vines": {"berries": "true"},
                 "cave_vines_plant": {"berries": "true"}, "bee_nest": {"honey_level": "5"},
-                "beehive": {"honey_level": "5"}}
+                "beehive": {"honey_level": "5"}, "water_cauldron": {"level": "3"},
+                "powder_snow_cauldron": {"level": "3"}}
+# (face, cursor) for blocks that only react to some sides (BellBlock.isProperHit)
+_PROBE_HIT = {"bell": (2, (0.5, 0.5, 0.0))}
 _OPERATOR_ONLY = ("command_block", "structure_block", "jigsaw")
 
 # support blocks for plants (vanilla mayPlaceOn)
@@ -272,7 +275,13 @@ class Auditor:
                                   of_kind=lambda k: [], tick_stamp=0, create_tnt=lambda *a, **k: None)
         server = SimpleNamespace(world_storage=storage, entity_manager=manager, get_online_players=lambda: [],
                                  get_next_entity_id=new_id, redstone_engine=None, fluid_system=None,
-                                 players={}, connections=[], plugin_manager=None, mod_manager=None)
+                                 players={}, connections=[], plugin_manager=None, mod_manager=None,
+                                 block_actions=[])
+
+        async def send_block_action(pos, block, event_id, param):
+            server.block_actions.append((tuple(pos), block, event_id, param))
+
+        server._send_block_action = send_block_action
         server.get_block_at = lambda x, y, z: hb._get_block_at(server, x, y, z)
         if self.native:
             from world.rs.native import NativeRedstoneEngine
@@ -639,10 +648,13 @@ class Auditor:
         conn = self.conn("minecraft:" + item if item else None,
                          gamemode="creative" if short.endswith(_OPERATOR_ONLY) else "survival")
         del self.capture.messages[:]
-        self.run(hb._use_item_on(conn, server, 0, 0, 64, 0, 1, (0.5, 1.0, 0.5)))
+        face, cursor = _PROBE_HIT.get(short, (1, (0.5, 1.0, 0.5)))
+        self.run(hb._use_item_on(conn, server, 0, 0, 64, 0, face, cursor))
         evidence = []
         if conn.sent:
             evidence.append("packets")
+        if server.block_actions:
+            evidence.append("block_event")
         if self.get(server, 0, 64, 0) != state:
             evidence.append("state_changed")
         if entities:
