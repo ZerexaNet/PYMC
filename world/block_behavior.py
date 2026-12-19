@@ -2247,6 +2247,9 @@ BLOCK_BEHAVIORS.update({"minecraft:" + (color + "_" if color else "") + "shulker
     "cyan", "purple", "blue", "brown", "green", "red", "black")})
 
 
+from .simple_interactions import register as _register_simple  # noqa: E402
+_register_simple(BLOCK_BEHAVIORS)
+
 _BY_SUFFIX = (("_trapdoor", TrapdoorBehavior()), ("_door", DoorBehavior()),
               ("_fence_gate", FenceGateBehavior()), ("_sign", SignBehavior()))
 

@@ -622,6 +622,7 @@ async def _use_item_on(conn: Connection, server, hand: int,
     # 2. Check block behavior (chest, crafting table, door, etc.)
     #    潜行时跳过交互, 直接放置方块 (原版行为)
     behavior = get_block_behavior(target_name)
+    conn.use_cursor = cursor          # BlockHitResult location within the block, for behaviours that need it
     if (behavior is not None and behavior.is_interactive()
             and not getattr(conn, "sneaking", False)):
         try:
