@@ -220,6 +220,8 @@ def placement_states(item_id: str, face: int, cursor: tuple[float, float, float]
         changes["waterlogged"] = existing_name == "minecraft:water" and existing_props.get("level", "0") == "0"
 
     state = with_props(state, **changes)
+    from .rs.blocks import connection_state
+    state = connection_state(state, place_pos, lambda p: get_block(*p) or 0)
     result = [(place_pos, state)]
 
     x, y, z = place_pos
@@ -340,23 +342,10 @@ def _lantern(state, yaw, pitch, place_pos, get_block, water):
     return None
 
 
-_THIN_SUFFIXES = ("_fence", "_fence_gate", "_wall", "_pane")
-_THIN = frozenset({"minecraft:iron_bars", "minecraft:chain", "minecraft:glass_pane"})
-
-
 def _full_bottom_face(state) -> bool:
-    """Block.isFaceFull(collision shape, DOWN), for the blocks a hanging sign hangs under."""
-    if not state:
-        return False
-    from .rs.blocks import is_full_block
-    name, props = STATE_ID_TO_BLOCK.get(state, ("", {}))
-    if name in _THIN or name.endswith(_THIN_SUFFIXES):
-        return False            # their collision box is a post, not the whole face
-    if name.endswith("_slab"):
-        return props.get("type") in ("bottom", "double")
-    if name.endswith("_stairs"):
-        return props.get("half") == "bottom"
-    return is_full_block(state)
+    """Block.isFaceFull(shape, DOWN) of the block a hanging sign hangs under."""
+    from .rs.blocks import is_face_sturdy
+    return is_face_sturdy(state, "down")
 
 
 def _is_water_source(state) -> bool:

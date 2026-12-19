@@ -35,7 +35,7 @@ static std::recursive_mutex M;
 
 static Pos P(int x, int y, int z) { return Pos{x, y, z}; }
 
-VRS_API int vrs_version() { return 7; }
+VRS_API int vrs_version() { return 8; }
 
 // Light: opacity/emission tables by state id (set once), then one call per chunk.
 VRS_API void vrs_light_set_tables(const uint8_t* opacity, const uint8_t* emission, int n) {
@@ -115,6 +115,13 @@ VRS_API int vrs_init(const char* blocks_json) {
     H = new Hoppers();
     H->B_COMPOSTER = L->table.index_of("minecraft:composter");
     return 1;
+}
+
+// shape tables, one byte per state (world/rs/blocks.py face_masks / wall_cover_masks)
+VRS_API void vrs_set_shape_tables(const uint8_t* faces, const uint8_t* wall_cover, int n) {
+    LOCK;
+    G->face_mask.assign(faces, faces + n);
+    G->wall_cover.assign(wall_cover, wall_cover + n);
 }
 
 // Forget all dynamic state (a new server / world); the block tables stay, so explosion
