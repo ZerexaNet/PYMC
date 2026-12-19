@@ -155,12 +155,24 @@ class ItemEntity(Entity):
     pickup_delay: int = 20
 
     def __init__(self, entity_id: int, x: float, y: float, z: float,
-                 item_name: str = "minecraft:stone", count: int = 1):
+                 item_name: str = "minecraft:stone", count: int = 1, stack=None):
         super().__init__(entity_id=entity_id, kind="item", x=x, y=y, z=z)
         self.item_name = item_name
         self.count = count
         self.pickup_delay = 20
         self.metadata = {"item_name": item_name, "count": count}
+        # components of the dropped item (damage, enchantments, contents...); count lives in .count
+        self.stack = stack.copy() if stack is not None and not stack.is_empty else None
+
+    def item_stack(self):
+        """The ItemStack this entity holds, with its current count."""
+        from .inventory import ItemStack
+        count = max(1, int(self.metadata.get("count", self.count)))
+        if self.stack is not None:
+            out = self.stack.copy()
+            out.count = count
+            return out
+        return ItemStack(self.metadata.get("item_name", self.item_name), count)
 
     def tick(self, server):
         super().tick(server)
@@ -560,8 +572,9 @@ class EntityManager:
             self.native_ai = None
 
     def create_item(self, x: float, y: float, z: float,
-                    item_name: str = "minecraft:stone", count: int = 1) -> ItemEntity:
-        entity = ItemEntity(self.server.get_next_entity_id(), x, y, z, item_name, count)
+                    item_name: str = "minecraft:stone", count: int = 1, stack=None) -> ItemEntity:
+        """An item entity; stack (optional) gives the item's components (count still comes from count)."""
+        entity = ItemEntity(self.server.get_next_entity_id(), x, y, z, item_name, count, stack)
         self.add_entity(entity)
         return entity
 

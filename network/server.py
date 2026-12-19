@@ -1499,12 +1499,16 @@ class MinecraftServer:
                         await _send_collect_entity(player, entity.entity_id, player.entity_id, count)
                         await _add_player_experience(player, count)
                     else:
-                        item_name = entity.metadata.get("item_name", "minecraft:stone")
                         inventory = getattr(player, "inventory_obj", None)
                         if inventory is None:
                             continue
                         from world.inventory import ItemStack, send_inventory_sync
-                        leftover = inventory.add_item(ItemStack(item_name, count))
+                        if hasattr(entity, "item_stack"):
+                            picked = entity.item_stack()
+                            picked.count = count
+                        else:
+                            picked = ItemStack(entity.metadata.get("item_name", "minecraft:stone"), count)
+                        leftover = inventory.add_item(picked)
                         accepted = count - leftover
                         if accepted <= 0:
                             continue

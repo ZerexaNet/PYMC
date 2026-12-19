@@ -189,7 +189,8 @@ class ItemStack:
 
     def copy(self) -> 'ItemStack':
         """Create a deep copy of this item stack."""
-        return ItemStack(self.item_id, self.count, self.damage, dict(self.nbt) if self.nbt else {})
+        import copy as _copy
+        return ItemStack(self.item_id, self.count, self.damage, _copy.deepcopy(self.nbt) if self.nbt else {})
 
     def to_dict(self) -> dict:
         """Serialize to a dictionary for storage."""
@@ -329,8 +330,8 @@ class PlayerInventory:
         for i in storage:
             if self.slots[i] is None or self.slots[i].is_empty:
                 add = min(max_stack, remaining)
-                self.slots[i] = ItemStack(item.item_id, add, item.damage,
-                                          dict(item.nbt) if item.nbt else {})
+                self.slots[i] = item.copy()
+                self.slots[i].count = add
                 remaining -= add
                 if remaining <= 0:
                     self.state_id += 1
@@ -500,6 +501,24 @@ SLOT_COMPONENT_DAMAGE = 3  # minecraft:damage in the 1.21.1 data component regis
 SLOT_COMPONENT_ENCHANTMENTS = 9          # minecraft:enchantments (ItemEnchantments)
 SLOT_COMPONENT_STORED_ENCHANTMENTS = 23  # minecraft:stored_enchantments (enchanted books)
 SLOT_COMPONENT_POTION_CONTENTS = 31      # minecraft:potion_contents
+SLOT_COMPONENT_CONTAINER = 52            # minecraft:container (ItemContainerContents: Slot list)
+
+
+def container_contents(stack) -> list:
+    """The ItemStacks inside an item's minecraft:container component (slot order, None = empty)."""
+    raw = (getattr(stack, "nbt", None) or {}).get("container") or []
+    return [ItemStack.from_dict(d) if d else None for d in raw]
+
+
+def set_container_contents(stack, items) -> None:
+    """ItemContainerContents.fromItems: slot order kept, trailing empty slots dropped."""
+    out = [None if i is None or i.is_empty else i.to_dict() for i in items]
+    while out and out[-1] is None:
+        out.pop()
+    if out:
+        stack.nbt["container"] = out
+    else:
+        stack.nbt.pop("container", None)
 POTION_ITEM_IDS = {"minecraft:potion", "minecraft:splash_potion", "minecraft:lingering_potion"}
 
 
@@ -589,6 +608,13 @@ def encode_slot_entry(item: ItemStack | None) -> bytes:
             components.extend(write_varint(SLOT_COMPONENT_POTION_CONTENTS))
             components.extend(potion_data)
             component_count += 1
+    if nbt.get("container"):
+        contents = container_contents(item)
+        components.extend(write_varint(SLOT_COMPONENT_CONTAINER))
+        components.extend(write_varint(len(contents)))
+        for inner in contents:
+            components.extend(encode_slot_entry(inner))
+        component_count += 1
     for key, component in (("enchantments", SLOT_COMPONENT_ENCHANTMENTS),
                            ("stored_enchantments", SLOT_COMPONENT_STORED_ENCHANTMENTS)):
         enchant_data = _enchantments_payload(nbt.get(key) or {})
@@ -656,6 +682,14 @@ def decode_slot_entry(data: bytes, offset: int = 0) -> tuple[ItemStack | None, i
             key = "enchantments" if component_type == SLOT_COMPONENT_ENCHANTMENTS else "stored_enchantments"
             if levels:
                 nbt[key] = levels
+        elif component_type == SLOT_COMPONENT_CONTAINER:
+            size, offset = read_varint(data, offset)
+            inner = []
+            for _ in range(size):
+                stack, offset = decode_slot_entry(data, offset)
+                inner.append(stack)
+            if any(i is not None for i in inner):
+                nbt["container"] = [None if i is None else i.to_dict() for i in inner]
         elif component_type == SLOT_COMPONENT_POTION_CONTENTS:
             from protocol.data_types import read_boolean, read_int, read_string
             from world.potions import name_of_protocol_id

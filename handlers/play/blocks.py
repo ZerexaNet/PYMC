@@ -276,15 +276,27 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
 
     # Check if we should drop the container's contents
     container = container_manager.get_container(x, y, z)
+    shulker_contents = None
     if container is not None:
-        # Drop container contents before removing (Containers.dropContentsOnDestroy: in every game
-        # mode). Shulker boxes keep the old survival-only spill until dropped items carry contents.
-        if conn.gamemode in ("survival", "adventure") or getattr(container, "type", "") != "shulker_box":
+        if getattr(container, "type", "") == "shulker_box":
+            # ShulkerBoxBlock: the contents stay in the item (minecraft:container). The loot table
+            # drop carries them in survival; in creative a non-empty box still drops (playerWillDestroy).
+            shulker_contents = [None if i is None or i.is_empty else i.copy() for i in container.items]
+            if conn.gamemode == "creative" and any(shulker_contents):
+                from world.inventory import ItemStack, set_container_contents
+                box = ItemStack(block_name, 1)
+                set_container_contents(box, shulker_contents)
+                entity = server.entity_manager.create_item(x + 0.5, y + 0.5, z + 0.5,
+                                                           item_name=block_name, count=1, stack=box)
+                entity.vy = 0.12
+                await broadcast_entity_spawn(server, entity)
+        else:
+            # Containers.dropContentsOnDestroy: the contents spill in every game mode
             for item in container.items:
                 if item is not None and not item.is_empty:
                     entity = server.entity_manager.create_item(
                         x + 0.5, y + 0.5, z + 0.5,
-                        item_name=item.item_id, count=item.count
+                        item_name=item.item_id, count=item.count, stack=item
                     )
                     entity.vx = ((x * 734287 + z * 912931) % 100 - 50) / 2500.0
                     entity.vy = 0.12
@@ -337,9 +349,12 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
             for drop in drops:
                 if drop.is_empty:
                     continue
+                if shulker_contents is not None and drop.item_id.endswith("shulker_box"):
+                    from world.inventory import set_container_contents
+                    set_container_contents(drop, shulker_contents)     # loot table copy_components
                 entity = server.entity_manager.create_item(
                     x + 0.5, y + 0.5, z + 0.5,
-                    item_name=drop.item_id, count=drop.count
+                    item_name=drop.item_id, count=drop.count, stack=drop
                 )
                 entity.vx = ((x * 734287 + z * 912931) % 100 - 50) / 2500.0
                 entity.vy = 0.12
@@ -743,7 +758,13 @@ async def _use_item_on(conn: Connection, server, hand: int,
     elif placed_name in ("minecraft:dropper", "minecraft:dispenser", "minecraft:barrel"):
         container_manager.get_or_create(place_x, place_y, place_z, placed_name.split(":")[1])
     elif placed_name.endswith("shulker_box"):
-        container_manager.get_or_create(place_x, place_y, place_z, "shulker_box")
+        box = container_manager.get_or_create(place_x, place_y, place_z, "shulker_box")
+        inv = getattr(conn, 'inventory_obj', None)
+        held = inv.get_held_item_from_slot(conn.selected_hotbar_slot) if inv is not None else None
+        if held is not None and held.item_id == item_name:
+            from world.inventory import container_contents
+            for index, stack in enumerate(container_contents(held)[:len(box.items)]):
+                box.items[index] = stack       # BlockItem.updateCustomBlockEntityTag: the item's contents
 
     # Consume the item from inventory
     _consume_placement_item(conn, item_name)
