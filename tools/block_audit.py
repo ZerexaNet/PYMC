@@ -260,9 +260,10 @@ class Auditor:
             next_id[0] += 1
             return next_id[0]
 
-        def create_item(x, y, z, item_name="minecraft:stone", count=1, *a, **k):
+        def create_item(x, y, z, item_name="minecraft:stone", count=1, *a, stack=None, **k):
             item = SimpleNamespace(kind="item", entity_id=new_id(), x=x, y=y, z=z, vx=0, vy=0, vz=0,
-                                   item_name=item_name, count=count, alive=True, metadata={})
+                                   item_name=item_name, count=count, alive=True, metadata={},
+                                   stack=stack.copy() if stack is not None else None)
             entities.append(item)
             return item
 

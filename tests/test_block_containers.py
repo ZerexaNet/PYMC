@@ -158,5 +158,97 @@ class ContainerMenuTests(unittest.TestCase):
         self.assertEqual([(e.item_name, e.count) for e in self.entities], [("minecraft:diamond", 5)])
 
 
+class ItemDataTests(ContainerMenuTests):
+    """Item entities keep the whole stack (1c-2); shulker boxes keep their contents."""
+
+    def test_each_container_opens_its_menu(self):        # covered above
+        pass
+
+    def fill_box(self, pos, name="purple_shulker_box"):
+        from world.block_behavior import container_manager
+        from world.inventory import ItemStack
+        self.a.put(self.server, *pos, self.a.S(name, facing="up"))
+        box = container_manager.get_or_create(*pos, "shulker_box")
+        box.items[0] = ItemStack("minecraft:diamond", 7)
+        box.items[5] = ItemStack("minecraft:diamond_sword", 1, damage=12, nbt={"enchantments": {"sharpness": 3}})
+        return box
+
+    def test_breaking_a_shulker_box_keeps_its_contents(self):
+        from world.inventory import container_contents
+        for mode in ("survival", "creative"):
+            self.entities.clear()
+            self.fill_box((0, 64, 0))
+            self.a.dig(self.server, (0, 64, 0), None, mode)
+            self.assertEqual([e.item_name for e in self.entities], ["minecraft:purple_shulker_box"], mode)
+            inside = container_contents(self.entities[0].stack)
+            self.assertEqual(len(inside), 6, mode)
+            self.assertEqual((inside[0].item_id, inside[0].count), ("minecraft:diamond", 7))
+            self.assertEqual((inside[5].damage, inside[5].nbt), (12, {"enchantments": {"sharpness": 3}}))
+            self.assertTrue(all(i is None for i in inside[1:5]))
+
+    def test_empty_shulker_box_breaks_cleanly(self):
+        from world.block_behavior import container_manager
+        self.a.put(self.server, 0, 64, 0, self.a.S("shulker_box", facing="up"))
+        container_manager.get_or_create(0, 64, 0, "shulker_box")
+        self.a.dig(self.server, (0, 64, 0), None, "creative")
+        self.assertEqual(self.entities, [])
+        self.a.put(self.server, 0, 64, 0, self.a.S("shulker_box", facing="up"))
+        container_manager.get_or_create(0, 64, 0, "shulker_box")
+        self.a.dig(self.server, (0, 64, 0), None, "survival")
+        self.assertEqual([(e.item_name, e.stack.nbt) for e in self.entities], [("minecraft:shulker_box", {})])
+
+    def test_placing_the_box_back_restores_its_contents(self):
+        import handlers.play.blocks as hb
+        from world.block_behavior import container_manager
+        self.fill_box((0, 64, 0))
+        self.a.dig(self.server, (0, 64, 0), None, "survival")
+        conn = self.a.conn()
+        conn.inventory_obj.set_slot(0, self.entities[0].stack)
+        self.a.run(hb._use_item_on(conn, self.server, 0, 0, 63, -2, 1, (0.5, 1.0, 0.5)))
+        self.assertEqual(self.a.name_of(self.a.get(self.server, 0, 64, -2)), "minecraft:purple_shulker_box")
+        box = container_manager.get_container(0, 64, -2)
+        self.assertEqual((box.items[0].item_id, box.items[0].count), ("minecraft:diamond", 7))
+        self.assertEqual(box.items[5].nbt, {"enchantments": {"sharpness": 3}})
+
+    def test_spilled_items_keep_their_components(self):
+        from world.block_behavior import container_manager
+        from world.inventory import ItemStack
+        self.a.put(self.server, 0, 64, 0, self.a.S("barrel"))
+        container_manager.get_or_create(0, 64, 0, "barrel").items[2] = ItemStack(
+            "minecraft:iron_pickaxe", 1, damage=40, nbt={"enchantments": {"efficiency": 2}})
+        self.a.dig(self.server, (0, 64, 0), None, "survival")
+        spilled = [e for e in self.entities if e.item_name == "minecraft:iron_pickaxe"]
+        self.assertEqual((spilled[0].stack.damage, spilled[0].stack.nbt), (40, {"enchantments": {"efficiency": 2}}))
+
+
+class ItemComponentCodecTests(unittest.TestCase):
+    def test_container_component_round_trip(self):
+        from world.inventory import (ItemStack, container_contents, decode_slot_entry, encode_slot_entry,
+                                     set_container_contents)
+        box = ItemStack("minecraft:red_shulker_box", 1)
+        set_container_contents(box, [None, ItemStack("minecraft:stone", 32), None,
+                                     ItemStack("minecraft:potion", 1, nbt={"potion": "healing"}), None])
+        raw = encode_slot_entry(box)
+        back, end = decode_slot_entry(raw)
+        self.assertEqual(end, len(raw))
+        inside = container_contents(back)
+        self.assertEqual([None if i is None else (i.item_id, i.count) for i in inside],
+                         [None, ("minecraft:stone", 32), None, ("minecraft:potion", 1)])
+        self.assertEqual(inside[3].nbt, {"potion": "healing"})
+
+    def test_item_entity_keeps_its_stack(self):
+        from types import SimpleNamespace
+        from world.entities import EntityManager
+        from world.inventory import ItemStack
+        ids = iter(range(100, 200))
+        manager = EntityManager(SimpleNamespace(get_next_entity_id=lambda: next(ids)))
+        sword = ItemStack("minecraft:iron_sword", 1, damage=5, nbt={"enchantments": {"sharpness": 1}})
+        entity = manager.create_item(0, 64, 0, item_name=sword.item_id, count=1, stack=sword)
+        sword.damage = 99                                   # the entity keeps its own copy
+        held = entity.item_stack()
+        self.assertEqual((held.item_id, held.count, held.damage, held.nbt),
+                         ("minecraft:iron_sword", 1, 5, {"enchantments": {"sharpness": 1}}))
+
+
 if __name__ == "__main__":
     unittest.main()

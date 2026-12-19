@@ -197,6 +197,7 @@ class RedstoneEngine:
             if stack is None or stack.is_empty:
                 continue
             item_name = stack.item_id
+            dispensed = stack.copy()
             stack.count -= 1
             if stack.count <= 0:
                 container.items[index] = None
@@ -204,7 +205,7 @@ class RedstoneEngine:
             manager = getattr(self.server, "entity_manager", None)
             if manager is not None:
                 entity = manager.create_item(x + 0.5 + dx * 0.7, y + 0.5 + dy * 0.7 - 0.15, z + 0.5 + dz * 0.7,
-                                             item_name=item_name, count=1)
+                                             item_name=item_name, count=1, stack=dispensed)
                 entity.vx, entity.vy, entity.vz = dx * 0.2, 0.1 + dy * 0.2, dz * 0.2
                 self.pending_effects.append(("entity_spawn", {"entity_id": entity.entity_id}))
             self.pending_effects.append(("sound", {"pos": (x, y, z), "sound": "minecraft:block.dispenser.dispense"}))

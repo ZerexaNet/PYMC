@@ -113,10 +113,11 @@ async def _send_generic_entity_spawn(conn: Connection, entity):
     if entity.kind == "item":
         from world.inventory import ItemStack, encode_slot_entry
         from protocol.packet_map import get_clientbound_packet
-        stack = ItemStack(
-            entity.metadata.get("item_name", "minecraft:stone"),
-            max(1, int(entity.metadata.get("count", 1))),
-        )
+        if hasattr(entity, "item_stack"):
+            stack = entity.item_stack()
+        else:
+            stack = ItemStack(entity.metadata.get("item_name", "minecraft:stone"),
+                              max(1, int(entity.metadata.get("count", 1))))
         meta = bytearray()
         meta.extend(write_varint(entity.entity_id))
         meta.extend(write_ubyte(8))   # index 8: item stack
