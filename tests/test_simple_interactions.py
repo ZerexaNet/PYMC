@@ -192,16 +192,25 @@ class SimpleInteractionTests(unittest.TestCase):
 
     # ------------------------------------------------------------ dragon egg
     def test_dragon_egg_teleports(self):
-        for dy in range(-8, 9):
-            for dx in range(-16, 17):
-                for dz in range(-16, 17):
-                    if (dx, dy, dz) != (0, 0, 0) and not (dx == 1 and dy == 0 and dz == 0):
-                        self.a.put(self.server, dx, 64 + dy, dz, self.a.S("stone"))
-        self.a.put(self.server, 1, 64, 0, self.a.S("air"))
+        import random
+        random.seed(1)                                      # the world is air apart from the y=63 stone floor
         self.put("dragon_egg")
         self.use()
         self.assertEqual(self.block()[0], "air")
-        self.assertEqual(self.block((1, 64, 0))[0], "dragon_egg")
+        found = [(x, y, z) for x in range(-15, 16) for y in range(57, 72) for z in range(-15, 16)
+                 if self.block((x, y, z))[0] == "dragon_egg"]
+        self.assertEqual(len(found), 1, found)
+        x, y, z = found[0]
+        self.assertTrue(abs(x) <= 15 and abs(y - 64) <= 7 and abs(z) <= 15 and y != 63)
+
+    def test_dragon_egg_stays_without_room(self):
+        for dy in range(-7, 8):
+            for dx in range(-15, 16):
+                for dz in range(-15, 16):
+                    self.a.put(self.server, dx, 64 + dy, dz, self.a.S("stone"))
+        self.put("dragon_egg")
+        self.use()
+        self.assertEqual(self.block()[0], "dragon_egg")
 
     # ------------------------------------------------------------ bell
     def test_bell_rings_on_proper_sides(self):
