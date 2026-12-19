@@ -712,7 +712,120 @@ struct Trapdoor : Behavior {
     }
 };
 
+
+// ---- connecting blocks (world/rs/blocks.py: fence_connects ... Stairs)
+static const Dir CW[6] = {NODIR, NODIR, EAST, WEST, NORTH, SOUTH};    // Direction.getClockWise
+static const Dir CCW[6] = {NODIR, NODIR, WEST, EAST, SOUTH, NORTH};
+
+inline bool is_exception_for_connection(Level& L, int st) {
+    const std::string& n = L.short_name(st);
+    return n == "barrier" || n == "carved_pumpkin" || n == "jack_o_lantern" || n == "melon" || n == "pumpkin" ||
+           ends_with(n, "_leaves") || ends_with(n, "shulker_box");
+}
+inline bool is_wall_block(Level& L, int st) { return st > 0 && ends_with(L.short_name(st), "_wall"); }
+inline bool is_fence_block(Level& L, int st) { return st > 0 && ends_with(L.short_name(st), "_fence"); }
+inline bool is_bars_block(Level& L, int st) {
+    if (st <= 0) return false;
+    const std::string& n = L.short_name(st);
+    return n == "iron_bars" || ends_with(n, "glass_pane");
+}
+inline bool is_stairs_block(Level& L, int st) { return st > 0 && ends_with(L.short_name(st), "_stairs"); }
+inline bool is_wall_post_override(Level& L, int st) {
+    if (st <= 0) return false;
+    const std::string& n = L.short_name(st);
+    return n == "torch" || n == "soul_torch" || n == "redstone_torch" || n == "tripwire" || ends_with(n, "_banner") ||
+           ends_with(n, "_pressure_plate") || (ends_with(n, "_sign") && n.find("hanging") == std::string::npos);
+}
+inline bool gate_connects(Level& L, int st, Dir d) {
+    return st > 0 && ends_with(L.short_name(st), "_fence_gate") && axis(facing(L, st)) != axis(d);
+}
+inline bool fence_connects(Level& L, int fence, int st, Dir d) {
+    bool same = is_fence_block(L, st) && (L.short_name(st) == "nether_brick_fence") == (L.short_name(fence) == "nether_brick_fence");
+    return (!is_exception_for_connection(L, st) && L.face_sturdy(st, d)) || same || gate_connects(L, st, d);
+}
+inline bool bars_attach(Level& L, int st, Dir d) {
+    return (!is_exception_for_connection(L, st) && L.face_sturdy(st, d)) || is_bars_block(L, st) || is_wall_block(L, st);
+}
+inline bool wall_connects(Level& L, int st, Dir d) {
+    return is_wall_block(L, st) || (!is_exception_for_connection(L, st) && L.face_sturdy(st, d)) ||
+           is_bars_block(L, st) || gate_connects(L, st, d);
+}
+inline bool wall_covered(Level& L, int above, int test) {   // 0 post, 1 north, 2 south, 3 west, 4 east
+    return above > 0 && above < (int)L.wall_cover.size() && ((L.wall_cover[above] >> test) & 1);
+}
+inline int wall_test_of(Dir d) { return d == NORTH ? 1 : d == SOUTH ? 2 : d == WEST ? 3 : 4; }
+
+// WallBlock.updateShape(level, state, abovePos, aboveState, n, e, s, w); conn indexed by Dir
+inline int wall_shape(Level& L, int st, int above, const bool conn[6]) {
+    std::string side[6];
+    for (Dir d : HORIZONTAL) side[d] = conn[d] ? (wall_covered(L, above, wall_test_of(d)) ? "tall" : "low") : "none";
+    bool up;
+    if (is_wall_block(L, above) && L.table.is(above, "up", "true")) up = true;
+    else {
+        bool nn = side[NORTH] == "none", ns = side[SOUTH] == "none", nw = side[WEST] == "none", ne = side[EAST] == "none";
+        if ((nn && ns && nw && ne) || ns != nn || nw != ne) up = true;
+        else if ((side[NORTH] == "tall" && side[SOUTH] == "tall") || (side[EAST] == "tall" && side[WEST] == "tall")) up = false;
+        else up = is_wall_post_override(L, above) || wall_covered(L, above, 0);
+    }
+    for (Dir d : HORIZONTAL) st = L.table.with(st, DIR_NAME[d], side[d]);
+    return L.table.with(st, "up", up);
+}
+
+struct Fence : Behavior {
+    int update_shape(Level& L, int st, Dir d, int ns, Pos, Pos) override {
+        if (axis(d) == 1) return st;
+        bool on = is_bars_block(L, st) ? bars_attach(L, ns, OPPD[d]) : fence_connects(L, st, ns, OPPD[d]);
+        return L.table.with(st, DIR_NAME[d], on);
+    }
+};
+
+struct Wall : Behavior {
+    int update_shape(Level& L, int st, Dir d, int ns, Pos pos, Pos) override {
+        if (d == DOWN) return st;
+        bool conn[6] = {false, false, false, false, false, false};
+        for (Dir h : HORIZONTAL) conn[h] = !L.table.is(st, DIR_NAME[h], "none");
+        if (d == UP) return wall_shape(L, st, ns, conn);
+        conn[d] = wall_connects(L, ns, OPPD[d]);
+        return wall_shape(L, st, L.get(pos.rel(UP)), conn);
+    }
+};
+
+inline bool stairs_can_take_shape(Level& L, int st, Pos pos, Dir face) {
+    int o = L.get(pos.rel(face));
+    return !is_stairs_block(L, o) || L.table.prop(o, "facing") != L.table.prop(st, "facing") ||
+           L.table.prop(o, "half") != L.table.prop(st, "half");
+}
+
+// StairBlock.getStairsShape
+inline const char* stairs_shape(Level& L, int st, Pos pos) {
+    Dir f = facing(L, st);
+    const std::string& half = L.table.prop(st, "half");
+    int behind = L.get(pos.rel(f));
+    if (is_stairs_block(L, behind) && L.table.prop(behind, "half") == half) {
+        Dir d = facing(L, behind);
+        if (axis(d) != axis(f) && stairs_can_take_shape(L, st, pos, OPPD[d])) return d == CCW[f] ? "outer_left" : "outer_right";
+    }
+    int front = L.get(pos.rel(OPPD[f]));
+    if (is_stairs_block(L, front) && L.table.prop(front, "half") == half) {
+        Dir d = facing(L, front);
+        if (axis(d) != axis(f) && stairs_can_take_shape(L, st, pos, d)) return d == CCW[f] ? "inner_left" : "inner_right";
+    }
+    return "straight";
+}
+
+struct Stairs : Behavior {
+    int update_shape(Level& L, int st, Dir d, int, Pos pos, Pos) override {
+        if (axis(d) == 1) return st;
+        return L.table.with(st, "shape", stairs_shape(L, st, pos));
+    }
+};
+
 struct FenceGate : Behavior {
+    // FenceGateBlock.updateShape: in_wall from the two neighbours along the gate
+    int update_shape(Level& L, int st, Dir d, int ns, Pos pos, Pos) override {
+        if (axis(CW[facing(L, st)]) != axis(d)) return st;
+        return L.table.with(st, "in_wall", is_wall_block(L, ns) || is_wall_block(L, L.get(pos.rel(OPPD[d]))));
+    }
     void neighbor_changed(Level& L, int st, Pos pos, int, Pos, bool) override {
         bool powered = L.has_neighbor_signal(pos);
         if (prop_true(L, st, "powered") != powered)
@@ -1540,6 +1653,9 @@ inline void build_registry(Level& L) {
             add(i, new DoublePlant(i));
         else if (ends_with(s, "_trapdoor")) add(i, new Trapdoor());
         else if (ends_with(s, "_fence_gate")) add(i, new FenceGate());
+        else if (ends_with(s, "_fence") || s == "iron_bars" || ends_with(s, "glass_pane")) add(i, new Fence());
+        else if (ends_with(s, "_wall")) add(i, new Wall());
+        else if (ends_with(s, "_stairs")) add(i, new Stairs());
         else if (s == "dispenser" || s == "dropper") add(i, new Dispenser(i, s == "dropper"));
         else if (s == "powered_rail" || s == "activator_rail") add(i, new PoweredRail(i));
         else if (s == "detector_rail") add(i, new DetectorRail(i));

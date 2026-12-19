@@ -170,6 +170,9 @@ public:
     Behavior default_behavior;
     std::vector<std::unique_ptr<Behavior>> owned;
     std::vector<uint8_t> conductor, sturdy_full, no_collision;  // by state
+    // by state, from world/data/face_sturdy.json via vrs_set_shape_tables (world/rs/blocks.py _shape_masks):
+    std::vector<uint8_t> face_mask;   // bit d: face d is full (isFaceSturdy)
+    std::vector<uint8_t> wall_cover;  // bit i: WallBlock test shape i (post, north, south, west, east) inside the bottom face
 
     LoadChunkFn load_chunk = nullptr;
     ContainerSignalFn container_signal = nullptr;
@@ -318,6 +321,8 @@ public:
 
     bool face_sturdy(int state, Dir face) const {
         if (state <= 0) return false;
+        if (!face_mask.empty()) return state < (int)face_mask.size() && ((face_mask[state] >> face) & 1);
+        // fallback when no shape table was given
         if (is_full(state)) return true;
         const std::string& n = short_name(state);
         auto ends = [&](const char* suf) { size_t l = strlen(suf); return n.size() >= l && n.compare(n.size() - l, l, suf) == 0; };

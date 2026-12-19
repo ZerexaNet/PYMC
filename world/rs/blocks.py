@@ -63,21 +63,46 @@ def destroy_speed(state: int) -> float:
     return _shape_tables()[2].get(state, 0.0)
 
 
+_FACE_BIT = {"down": 0, "up": 1, "north": 2, "south": 3, "west": 4, "east": 5}
+
+
+@lru_cache(maxsize=1)
+def _shape_masks() -> tuple[bytes, bytes]:
+    """world/data/face_sturdy.json (tools/gen_face_sturdy.py) expanded to one byte per state."""
+    from pathlib import Path
+    data = json.loads((Path(__file__).resolve().parent.parent / "data" / "face_sturdy.json")
+                      .read_text(encoding="utf-8"))
+    from ..chunk_io import _find_blocks_json
+    with open(_find_blocks_json(), "r", encoding="utf-8") as f:
+        blocks = json.load(f)
+    size = max(b["maxStateId"] for b in blocks) + 1
+    faces, cover = bytearray(size), bytearray(size)
+    for out, table in ((faces, data["blocks"]), (cover, data["wall_cover"])):
+        for block in blocks:
+            masks = table[block["name"]]
+            for k, state in enumerate(range(block["minStateId"], block["maxStateId"] + 1)):
+                out[state] = masks[k] if isinstance(masks, list) else masks
+    return bytes(faces), bytes(cover)
+
+
+def face_masks() -> bytes:
+    """Per state: bit i set when face i (down, up, north, south, west, east) is a full square.
+    The native engine gets the same table (native.load_library)."""
+    return _shape_masks()[0]
+
+
+def wall_cover_masks() -> bytes:
+    """Per state: bit i set when WallBlock test shape i (post, north, south, west, east) lies
+    inside the state's bottom face. The native engine gets the same table."""
+    return _shape_masks()[1]
+
+
 def is_face_sturdy(state: int, face: str) -> bool:
-    """Block.isFaceSturdy (FULL support) for the shapes redstone cares about."""
+    """Block.isFaceSturdy(level, pos, face, SupportType.FULL)."""
     if not state:
         return False
-    if is_full_block(state):
-        return True
-    name = name_of(state)
-    p = props_of(state)
-    if name.endswith("_slab"):
-        return p.get("type") == "double" or (p.get("type") == "top" and face == "up") \
-            or (p.get("type") == "bottom" and face == "down")
-    if name.endswith("_stairs"):
-        return (face == "up" and p.get("half") == "top") or (face == "down" and p.get("half") == "bottom") \
-            or face == p.get("facing")
-    return False
+    masks = face_masks()
+    return 0 < state < len(masks) and bool(masks[state] >> _FACE_BIT[face] & 1)
 
 
 def is_diode(state: int) -> bool:
@@ -1034,11 +1059,195 @@ class FenceGate(Block):
     def __init__(self, name: str):
         self.name = name
 
+    def update_shape(self, level, state, direction, neighbor_state, pos, neighbor_pos):
+        """FenceGateBlock.updateShape: in_wall from the two neighbours along the gate."""
+        side = CLOCKWISE[prop(state, "facing")]
+        if AXIS[side] != AXIS[direction]:
+            return state
+        in_wall = is_wall(neighbor_state) or is_wall(level.get(rel(pos, OPP[direction])))
+        return with_props(state, in_wall=str(in_wall).lower())
+
     def neighbor_changed(self, level, state, pos, source, from_pos, moved):
         powered = level.has_neighbor_signal(pos)
         if (prop(state, "powered") == "true") != powered:
             level.set_block(pos, with_props(state, powered=str(powered).lower(), open=str(powered).lower()),
                             UPDATE_CLIENTS)
+
+
+# --------------------------------------------------------------------------
+# connecting blocks: fences, panes / iron bars, walls, fence gates, stairs
+# --------------------------------------------------------------------------
+
+_CONNECTION_EXCEPTIONS = {"minecraft:barrier", "minecraft:carved_pumpkin", "minecraft:jack_o_lantern",
+                          "minecraft:melon", "minecraft:pumpkin"}
+_WALL_TEST = {"post": 0, "north": 1, "south": 2, "west": 3, "east": 4}
+_POST_OVERRIDE = {"minecraft:torch", "minecraft:soul_torch", "minecraft:redstone_torch", "minecraft:tripwire"}
+
+
+def is_exception_for_connection(state: int) -> bool:
+    """Block.isExceptionForConnection: leaves, barrier, pumpkins, melon, shulker boxes."""
+    n = name_of(state)
+    return n in _CONNECTION_EXCEPTIONS or n.endswith("_leaves") or n.endswith("shulker_box")
+
+
+def is_wall(state: int) -> bool:            # BlockTags.WALLS
+    return name_of(state).endswith("_wall")
+
+
+def is_fence(state: int) -> bool:           # BlockTags.FENCES
+    return name_of(state).endswith("_fence")
+
+
+def is_bars(state: int) -> bool:            # instanceof IronBarsBlock (iron bars, glass panes)
+    n = name_of(state)
+    return n == "minecraft:iron_bars" or n.endswith("glass_pane")
+
+
+def is_stairs(state: int) -> bool:
+    return name_of(state).endswith("_stairs")
+
+
+def is_wall_post_override(state: int) -> bool:   # BlockTags.WALL_POST_OVERRIDE
+    n = name_of(state)
+    return n in _POST_OVERRIDE or n.endswith("_banner") or n.endswith("_pressure_plate") \
+        or (n.endswith("_sign") and "hanging" not in n)
+
+
+def _gate_connects(state: int, direction: str) -> bool:
+    """FenceGateBlock.connectsToDirection: the gate's axis is across `direction`."""
+    return name_of(state).endswith("_fence_gate") and AXIS[prop(state, "facing")] != AXIS[direction]
+
+
+def fence_connects(fence: int, state: int, direction: str) -> bool:
+    """FenceBlock.connectsTo(state, state.isFaceSturdy(direction), direction); direction points back at the fence."""
+    same = is_fence(state) and (name_of(state) == "minecraft:nether_brick_fence") \
+        == (name_of(fence) == "minecraft:nether_brick_fence")
+    return (not is_exception_for_connection(state) and is_face_sturdy(state, direction)) or same \
+        or _gate_connects(state, direction)
+
+
+def bars_attach(state: int, direction: str) -> bool:
+    """IronBarsBlock.attachsTo(state, state.isFaceSturdy(direction))."""
+    return (not is_exception_for_connection(state) and is_face_sturdy(state, direction)) \
+        or is_bars(state) or is_wall(state)
+
+
+def wall_connects(state: int, direction: str) -> bool:
+    """WallBlock.connectsTo(state, state.isFaceSturdy(direction), direction)."""
+    return is_wall(state) or (not is_exception_for_connection(state) and is_face_sturdy(state, direction)) \
+        or is_bars(state) or _gate_connects(state, direction)
+
+
+def _wall_covered(above: int, test: str) -> bool:
+    masks = wall_cover_masks()
+    return 0 < above < len(masks) and bool(masks[above] >> _WALL_TEST[test] & 1)
+
+
+def wall_shape(state: int, above: int, connected: dict) -> int:
+    """WallBlock.updateShape(level, state, abovePos, aboveState, n, e, s, w)."""
+    sides = {d: ("tall" if _wall_covered(above, d) else "low") if connected[d] else "none" for d in HORIZONTAL}
+    if is_wall(above) and prop(above, "up") == "true":
+        up = True
+    else:
+        none = {d: sides[d] == "none" for d in HORIZONTAL}
+        if (all(none.values()) or none["south"] != none["north"] or none["west"] != none["east"]):
+            up = True
+        elif (sides["north"] == "tall" and sides["south"] == "tall") or (sides["east"] == "tall" and sides["west"] == "tall"):
+            up = False
+        else:
+            up = is_wall_post_override(above) or _wall_covered(above, "post")
+    return with_props(state, up=str(up).lower(), **sides)
+
+
+def _cross_state(state: int, get, pos, attach) -> int:
+    """CrossCollisionBlock state for placement: each side from its neighbour."""
+    return with_props(state, **{d: str(attach(get(rel(pos, d)), OPP[d])).lower() for d in HORIZONTAL})
+
+
+def connection_state(state: int, pos, get) -> int:
+    """getStateForPlacement connection properties for fences, panes, bars, walls, gates and stairs.
+    get(pos) -> state of a neighbour. Other blocks are returned unchanged."""
+    n = name_of(state)
+    if is_fence(state):
+        return _cross_state(state, get, pos, lambda s, d: fence_connects(state, s, d))
+    if is_bars(state):
+        return _cross_state(state, get, pos, bars_attach)
+    if is_wall(state):
+        return wall_shape(state, get(rel(pos, "up")),
+                          {d: wall_connects(get(rel(pos, d)), OPP[d]) for d in HORIZONTAL})
+    if n.endswith("_fence_gate"):
+        side = CLOCKWISE[prop(state, "facing")]
+        in_wall = is_wall(get(rel(pos, side))) or is_wall(get(rel(pos, OPP[side])))
+        return with_props(state, in_wall=str(in_wall).lower())
+    if is_stairs(state):
+        return with_props(state, shape=stairs_shape(state, pos, get))
+    return state
+
+
+def _stairs_can_take_shape(state: int, pos, get, face: str) -> bool:
+    other = get(rel(pos, face))
+    return not is_stairs(other) or prop(other, "facing") != prop(state, "facing") \
+        or prop(other, "half") != prop(state, "half")
+
+
+def stairs_shape(state: int, pos, get) -> str:
+    """StairBlock.getStairsShape."""
+    facing, half = prop(state, "facing"), prop(state, "half")
+    behind = get(rel(pos, facing))
+    if is_stairs(behind) and prop(behind, "half") == half:
+        d = prop(behind, "facing")
+        if AXIS[d] != AXIS[facing] and _stairs_can_take_shape(state, pos, get, OPP[d]):
+            return "outer_left" if d == COUNTER_CLOCKWISE[facing] else "outer_right"
+    front = get(rel(pos, OPP[facing]))
+    if is_stairs(front) and prop(front, "half") == half:
+        d = prop(front, "facing")
+        if AXIS[d] != AXIS[facing] and _stairs_can_take_shape(state, pos, get, d):
+            return "inner_left" if d == COUNTER_CLOCKWISE[facing] else "inner_right"
+    return "straight"
+
+
+class Fence(Block):
+    """FenceBlock / IronBarsBlock.updateShape: a horizontal neighbour sets that side."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def update_shape(self, level, state, direction, neighbor_state, pos, neighbor_pos):
+        if direction not in HORIZONTAL:
+            return state
+        if is_bars(state):
+            on = bars_attach(neighbor_state, OPP[direction])
+        else:
+            on = fence_connects(state, neighbor_state, OPP[direction])
+        return with_props(state, **{direction: str(on).lower()})
+
+
+class Wall(Block):
+    """WallBlock.updateShape: topUpdate / sideUpdate."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def update_shape(self, level, state, direction, neighbor_state, pos, neighbor_pos):
+        if direction == "down":
+            return state
+        connected = {d: prop(state, d) != "none" for d in HORIZONTAL}
+        if direction == "up":
+            return wall_shape(state, neighbor_state, connected)
+        connected[direction] = wall_connects(neighbor_state, OPP[direction])
+        return wall_shape(state, level.get(rel(pos, "up")), connected)
+
+
+class Stairs(Block):
+    """StairBlock.updateShape: horizontal neighbours re-pick the shape."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def update_shape(self, level, state, direction, neighbor_state, pos, neighbor_pos):
+        if direction not in HORIZONTAL:
+            return state
+        return with_props(state, shape=stairs_shape(state, pos, level.get))
 
 
 class Dispenser(Block):
@@ -1639,6 +1848,12 @@ def build_registry() -> dict:
             add(Trapdoor(name))
         elif short.endswith("_fence_gate"):
             add(FenceGate(name))
+        elif short.endswith("_fence") or short == "iron_bars" or short.endswith("glass_pane"):
+            add(Fence(name))
+        elif short.endswith("_wall"):
+            add(Wall(name))
+        elif short.endswith("_stairs"):
+            add(Stairs(name))
         elif short in ("dispenser", "dropper"):
             add(Dispenser(name))
         elif short in ("powered_rail", "activator_rail"):

@@ -48,12 +48,14 @@ class BlockAuditMatrixTests(unittest.TestCase):
         for code, blocks in current.items():
             allowed = set(baseline.get(code, []))
             new = sorted(set(blocks) - allowed)
-            self.assertEqual(new, [], f"new {code} issues: {new}")
+            detail = [i for row in self.rows if row["block"] in new for i in row["issues"] if i.startswith(code + ":")]
+            self.assertEqual(new, [], f"new {code} issues: {new} {detail[:20]}")
 
     def test_breaking_matches_vanilla(self):
         counts = issue_counts(self.rows)
         for code in ("H0", "H-", "H", "D", "D2", "L", "LX"):
-            self.assertEqual(counts[code], 0, code)
+            detail = [(row["block"], i) for row in self.rows for i in row["issues"] if i.startswith(code + ":")]
+            self.assertEqual(counts[code], 0, f"{code}: {detail[:20]}")
 
 
 class _Base(unittest.TestCase):
