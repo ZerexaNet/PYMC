@@ -1502,6 +1502,35 @@ class ComposterBehavior(BlockBehavior):
         return True
 
 
+
+def _block_set_sound(name: str, kind: str) -> str | None:
+    """BlockSetType / WoodType open sound prefix for a door, trapdoor or fence gate
+    (minecraft:block.<prefix>.open / .close); None when the block is not opened by hand."""
+    short = name.split(":")[-1]
+    if kind in ("door", "trapdoor"):
+        if short.startswith("iron_"):
+            return None                       # BlockSetType.IRON: canOpenByHand = false
+        if "copper" in short:
+            return f"copper_{kind}"
+        wood = "cherry_wood" if short.startswith("cherry") else "bamboo_wood" if short.startswith("bamboo") \
+            else "nether_wood" if short.startswith(("crimson", "warped")) else "wooden"
+        return f"{wood}_{kind}"
+    if short.startswith("cherry"):
+        return "cherry_wood_fence_gate"
+    if short.startswith("bamboo"):
+        return "bamboo_wood_fence_gate"
+    if short.startswith(("crimson", "warped")):
+        return "nether_wood_fence_gate"
+    return "fence_gate"
+
+
+async def _play_toggle_sound(server, pos, prefix: str, opened: bool) -> None:
+    if hasattr(server, "play_sound"):
+        import random as _random
+        await server.play_sound(pos, f"minecraft:block.{prefix}." + ("open" if opened else "close"),
+                                1.0, _random.random() * 0.1 + 0.9, 4)
+
+
 class DoorBehavior(BlockBehavior):
     """Toggle door open/closed state."""
 
@@ -1519,6 +1548,9 @@ class DoorBehavior(BlockBehavior):
         block_name, props = STATE_ID_TO_BLOCK.get(current_state, ("minecraft:oak_door", {}))
         if "open" not in props and "half" not in props:
             return False
+        sound = _block_set_sound(block_name, "door")
+        if sound is None:
+            return False                      # iron door: InteractionResult.PASS (the held item is used)
 
         # Toggle the 'open' property
         new_props = dict(props)
@@ -1548,6 +1580,7 @@ class DoorBehavior(BlockBehavior):
                     if other_new_state is not None:
                         set_world_block(server, x, other_y, z, other_new_state)
                         await _broadcast_block_change(server, x, other_y, z, other_new_state)
+            await _play_toggle_sound(server, (x, y, z), sound, not is_open)
 
         return True
 
@@ -1571,6 +1604,9 @@ class TrapdoorBehavior(BlockBehavior):
             return False
 
         block_name, props = STATE_ID_TO_BLOCK.get(current_state, ("minecraft:oak_trapdoor", {}))
+        sound = _block_set_sound(block_name, "trapdoor")
+        if sound is None:
+            return False                      # iron trapdoor: InteractionResult.PASS
 
         new_props = dict(props)
         is_open = new_props.get("open", "false") == "true"
@@ -1581,6 +1617,7 @@ class TrapdoorBehavior(BlockBehavior):
         if new_state is not None:
             set_world_block(server, x, y, z, new_state)
             await _broadcast_block_change(server, x, y, z, new_state)
+            await _play_toggle_sound(server, (x, y, z), sound, not is_open)
 
         return True
 
@@ -1608,12 +1645,20 @@ class FenceGateBehavior(BlockBehavior):
         new_props = dict(props)
         is_open = new_props.get("open", "false") == "true"
         new_props["open"] = "false" if is_open else "true"
+        if not is_open:
+            # FenceGateBlock.useWithoutItem: opened from behind, the gate turns to swing away
+            from world.placement import horizontal_direction
+            looking = horizontal_direction(getattr(conn, "yaw", 0.0))
+            opposite = {"north": "south", "south": "north", "east": "west", "west": "east"}
+            if new_props.get("facing") == opposite[looking]:
+                new_props["facing"] = looking
 
         new_key = (block_name, tuple(sorted(new_props.items())))
         new_state = BLOCK_KEY_TO_STATE_ID.get(new_key)
         if new_state is not None:
             set_world_block(server, x, y, z, new_state)
             await _broadcast_block_change(server, x, y, z, new_state)
+            await _play_toggle_sound(server, (x, y, z), _block_set_sound(block_name, "fence_gate"), not is_open)
 
         return True
 
@@ -1665,11 +1710,16 @@ class SignBehavior(BlockBehavior):
                      face: int, hand: int) -> bool:
         from protocol.data_types import write_varint, write_position
 
-        # Send Open Sign Editor packet (0x3E in 1.21.1)
+        # Open Sign Editor (open_sign_entity, 0x34 in 1.21.1): position + is_front_text (bool)
+        from protocol.data_types import write_boolean
+        from protocol.packet_map import get_clientbound_packet
+        pid = get_clientbound_packet(getattr(conn, "protocol_version", 767), "open_sign_entity")
+        if pid is None:
+            return True
         payload = bytearray()
         payload.extend(write_position(x, y, z))
-        payload.extend(write_varint(1))  # is_front_text = True
-        await conn.send_packet(0x3E, bytes(payload))
+        payload.extend(write_boolean(True))
+        await conn.send_packet(pid, bytes(payload))
         return True
 
     @staticmethod
@@ -2197,8 +2247,18 @@ BLOCK_BEHAVIORS.update({"minecraft:" + (color + "_" if color else "") + "shulker
     "cyan", "purple", "blue", "brown", "green", "red", "black")})
 
 
+_BY_SUFFIX = (("_trapdoor", TrapdoorBehavior()), ("_door", DoorBehavior()),
+              ("_fence_gate", FenceGateBehavior()), ("_sign", SignBehavior()))
+
+
 def get_block_behavior(block_name: str) -> BlockBehavior | None:
-    """Get the behavior for a block, or None if no special behavior."""
-    return BLOCK_BEHAVIORS.get(block_name)
+    """Get the behavior for a block, or None if no special behavior. Every door, trapdoor,
+    fence gate and sign variant (cherry, copper, hanging signs...) is covered by its suffix."""
+    behavior = BLOCK_BEHAVIORS.get(block_name)
+    if behavior is None:
+        for suffix, shared in _BY_SUFFIX:
+            if block_name.endswith(suffix):
+                return shared
+    return behavior
 
 
