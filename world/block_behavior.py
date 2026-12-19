@@ -259,11 +259,34 @@ _TIER_ORDER = {"wooden": 0, "stone": 1, "iron": 2, "diamond": 3, "golden": 0, "n
 
 
 def get_block_hardness(block_name: str) -> float:
-    """Get the hardness of a block. Returns 1.0 as default."""
+    """Vanilla destroy time from blocks.json (0 = instant, -1 = unbreakable); the old table is the fallback."""
+    hardness = _vanilla_hardness().get(block_name)
+    if hardness is not None:
+        return hardness
     info = BLOCK_HARDNESS.get(block_name)
     if info is not None:
         return info[0]
     return 1.5  # Default for unknown blocks
+
+
+def _vanilla_hardness() -> dict[str, float]:
+    global _VANILLA_HARDNESS
+    try:
+        return _VANILLA_HARDNESS
+    except NameError:
+        pass
+    import json
+    from .chunk_io import _find_blocks_json
+    table: dict[str, float] = {}
+    try:
+        with open(_find_blocks_json(), "r", encoding="utf-8") as f:
+            for block in json.load(f):
+                hardness = block.get("hardness")
+                table["minecraft:" + block["name"]] = -1.0 if hardness is None else float(hardness)
+    except (OSError, ValueError):
+        table = {}
+    _VANILLA_HARDNESS = table
+    return table
 
 
 def get_block_tool(block_name: str) -> str | None:
@@ -515,21 +538,52 @@ def _leaf_drops(block_name: str, tool_item, rng=random) -> list[ItemStack]:
     return drops
 
 
+# Blocks that use another block's loot table (vanilla BlockBehaviour.Properties.dropsLike)
+_DROPS_LIKE_SUFFIXES = (
+    ("_wall_hanging_sign", "_hanging_sign"), ("_wall_sign", "_sign"), ("_wall_banner", "_banner"),
+    ("_wall_head", "_head"), ("_wall_skull", "_skull"), ("_coral_wall_fan", "_coral_fan"),
+    ("wall_torch", "torch"),   # wall_torch, soul_wall_torch, redstone_wall_torch
+)
+# No loot table and no drop in vanilla (breaking the head breaks the piston base instead)
+_NO_DROPS = frozenset({"minecraft:piston_head", "minecraft:moving_piston"})
+
+
+def loot_table_block(block_name: str) -> str:
+    """The block whose loot table ``block_name`` drops (itself unless it is a wall variant)."""
+    from .loot import loot_tables
+    short = block_name.split(":")[-1]
+    if loot_tables.has("blocks/" + short):
+        return block_name
+    for suffix, replacement in _DROPS_LIKE_SUFFIXES:
+        if short.endswith(suffix):
+            floor = short[: -len(suffix)] + replacement
+            if loot_tables.has("blocks/" + floor):
+                return "minecraft:" + floor
+    return block_name
+
+
 def get_block_drops(block_name: str, tool_item: ItemStack | None = None,
                     state_props: dict | None = None,
-                    explosion_radius: float | None = None) -> list[ItemStack]:
+                    explosion_radius: float | None = None,
+                    check_tool: bool = True) -> list[ItemStack]:
     """
     Get the items dropped when a block is broken: the vanilla block loot
     table (Fortune, Silk Touch, shears, chances, crop ages...), after the
-    vanilla "needs the correct tool" check.
+    vanilla "needs the correct tool" check. ``check_tool=False`` is
+    Block.dropResources without a player (a door half removed by a shape
+    update, a block destroyed by a piston): no tool check.
     """
     from .loot import LootContext, loot_tables
-    table = "blocks/" + block_name.split(":")[-1]
+    from .inventory import is_known_item
+    if block_name in _NO_DROPS:
+        return []
+    loot_block = loot_table_block(block_name)
+    table = "blocks/" + loot_block.split(":")[-1]
     if loot_tables.has(table):
-        if explosion_radius is None and not can_harvest_block(block_name, tool_item):
+        if check_tool and explosion_radius is None and not can_harvest_block(block_name, tool_item):
             return []
         ctx = LootContext(tool=tool_item, block_state=dict(state_props or {}),
-                          block_name=block_name, explosion_radius=explosion_radius)
+                          block_name=loot_block, explosion_radius=explosion_radius)
         merged: dict[str, int] = {}
         for item_id, count in loot_tables.roll(table, ctx):
             merged[item_id] = merged.get(item_id, 0) + count
@@ -540,8 +594,8 @@ def get_block_drops(block_name: str, tool_item: ItemStack | None = None,
     drops = BLOCK_DROPS.get(block_name, [])
 
     if not drops:
-        # Default: block drops itself if it can be harvested
-        if can_harvest_block(block_name, tool_item):
+        # Default: block drops itself if it can be harvested (and is an item at all)
+        if is_known_item(block_name) and can_harvest_block(block_name, tool_item):
             return [ItemStack(block_name, 1)]
         return []
 

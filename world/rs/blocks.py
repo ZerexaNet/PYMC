@@ -982,6 +982,41 @@ class Door(Block):
                             UPDATE_CLIENTS)
 
 
+DOUBLE_PLANTS = frozenset({"tall_grass", "large_fern", "sunflower", "lilac", "rose_bush", "peony",
+                           "pitcher_plant", "tall_seagrass", "small_dripleaf"})
+
+
+class DoublePlant(Block):
+    """DoublePlantBlock.updateShape: a half without its other half is removed (and drops, like vanilla)."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def update_shape(self, level, state, direction, neighbor_state, pos, neighbor_pos):
+        half = prop(state, "half")
+        if AXIS[direction] == "y" and (half == "lower") == (direction == "up"):
+            if name_of(neighbor_state) == self.name and prop(neighbor_state, "half") != half:
+                return state
+            return AIR
+        return state
+
+
+class Bed(Block):
+    """BedBlock.updateShape: foot and head need each other."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def update_shape(self, level, state, direction, neighbor_state, pos, neighbor_pos):
+        facing = prop(state, "facing")
+        part = prop(state, "part")
+        if direction == (facing if part == "foot" else OPP[facing]):
+            if name_of(neighbor_state) == self.name and prop(neighbor_state, "part") != part:
+                return with_props(state, occupied=prop(neighbor_state, "occupied"))
+            return AIR
+        return state
+
+
 class Trapdoor(Block):
     def __init__(self, name: str):
         self.name = name
@@ -1596,6 +1631,10 @@ def build_registry() -> dict:
             add(PressurePlate(name, kind))
         elif short.endswith("_door"):
             add(Door(name))
+        elif short.endswith("_bed"):
+            add(Bed(name))
+        elif short in DOUBLE_PLANTS:
+            add(DoublePlant(name))
         elif short.endswith("_trapdoor"):
             add(Trapdoor(name))
         elif short.endswith("_fence_gate"):

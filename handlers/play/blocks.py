@@ -307,6 +307,7 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
 
     # (the redstone engine is notified by world.editing)
     if server.redstone_engine:
+        _prevent_partner_drop(conn, server, x, y, z, block_name)
         for ux, uy, uz, new_state in server.redstone_engine.get_visual_updates():
             await _broadcast_block_change(server, ux, uy, uz, new_state)
 
@@ -355,6 +356,38 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
                 entity.vy = 0.12
                 entity.vz = ((z * 438289 + x * 193496) % 100 - 50) / 2500.0
                 await broadcast_entity_spawn(server, entity)
+
+
+def _prevent_partner_drop(conn: Connection, server, x: int, y: int, z: int, block_name: str):
+    """
+    Doors, beds and tall plants lose their other half through a shape update,
+    which drops it (vanilla Block.updateOrDestroy). In creative mode, or
+    without the right tool, vanilla removes that half without drops
+    (DoublePlantBlock.preventDropFromBottomPart, BedBlock.playerWillDestroy).
+    """
+    from world.block_behavior import can_harvest_block
+    from world.chunk_io import STATE_ID_TO_BLOCK
+    engine = server.redstone_engine
+    effects = getattr(engine, "pending_effects", None)
+    if not effects:
+        return
+    if conn.gamemode == "survival" or conn.gamemode == "adventure":
+        tool = None
+        inv = getattr(conn, "inventory_obj", None)
+        if inv is not None:
+            tool = inv.get_held_item_from_slot(conn.selected_hotbar_slot)
+        if can_harvest_block(block_name, tool):
+            return
+
+    def partner_drop(effect) -> bool:
+        kind, payload = effect
+        if kind != "drop":
+            return False
+        px, py, pz = payload["pos"]
+        name = STATE_ID_TO_BLOCK.get(payload.get("state", 0), ("", {}))[0]
+        return name == block_name and abs(px - x) + abs(py - y) + abs(pz - z) == 1
+
+    effects[:] = [e for e in effects if not partner_drop(e)]
 
 
 REACH_DISTANCE_SQ = 7.0 * 7.0   # 原版服务端允许的交互距离 (略大于客户端的 4.5/5)
