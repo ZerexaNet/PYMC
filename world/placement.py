@@ -47,6 +47,8 @@ LOOK_OPPOSITE_FACING = ("piston", "sticky_piston", "dispenser", "dropper", "barr
 CLICKED_FACE_FACING = ("end_rod", "lightning_rod", "amethyst_cluster", "large_amethyst_bud",
                        "medium_amethyst_bud", "small_amethyst_bud", "shulker_box")
 SAME_AS_PLAYER = ("_stairs", "_door", "_fence_gate", "_bed")
+TALL_PLANTS = ("tall_grass", "large_fern", "sunflower", "lilac", "rose_bush", "peony", "pitcher_plant",
+               "small_dripleaf")
 
 
 def horizontal_direction(yaw: float) -> str:
@@ -58,6 +60,37 @@ def nearest_looking_direction(yaw: float, pitch: float) -> str:
     y, p = math.radians(yaw), math.radians(pitch)
     view = (-math.sin(y) * math.cos(p), -math.sin(p), math.cos(y) * math.cos(p))
     return max(DIR_VECTORS, key=lambda d: sum(a * b for a, b in zip(view, DIR_VECTORS[d])))
+
+
+def looking_directions(yaw: float, pitch: float) -> list[str]:
+    """BlockPlaceContext.getNearestLookingDirections: all six, nearest to the view first."""
+    y, p = math.radians(yaw), math.radians(pitch)
+    view = (-math.sin(y) * math.cos(p), -math.sin(p), math.cos(y) * math.cos(p))
+    return sorted(DIR_VECTORS, key=lambda d: -sum(a * b for a, b in zip(view, DIR_VECTORS[d])))
+
+
+def sign_rotation(yaw: float) -> int:
+    """RotationSegment.convertToSegment(yaw + 180): the text faces the player."""
+    return math.floor((180.0 + yaw) * 16.0 / 360.0 + 0.5) & 15
+
+
+_SEGMENT = {"south": 0, "west": 4, "north": 8, "east": 12}
+
+# floor block -> its wall variant (vanilla StandingAndWallBlockItem)
+_WALL_SUFFIXES = (("_banner", "_wall_banner"), ("_head", "_wall_head"), ("_skull", "_wall_skull"),
+                  ("_coral_fan", "_coral_wall_fan"))
+
+
+def wall_variant(name: str) -> str | None:
+    if name in WALL_VARIANTS:
+        return WALL_VARIANTS[name]
+    short = name.split(":")[1]
+    for suffix, wall_suffix in _WALL_SUFFIXES:
+        if short.endswith(suffix) and not short.endswith(wall_suffix):
+            wall = "minecraft:" + short[: -len(suffix)] + wall_suffix
+            if wall in BLOCK_NAME_TO_DEFAULT_STATE:
+                return wall
+    return None
 
 
 def block_for_item(item_id: str) -> str | None:
@@ -99,18 +132,30 @@ def placement_states(item_id: str, face: int, cursor: tuple[float, float, float]
     looking = nearest_looking_direction(yaw, pitch)
     hit_upper = cursor[1] > 0.5
 
-    # torches / redstone torches on a wall
-    if name in WALL_VARIANTS:
+    water = _is_water_source(existing_state)
+
+    # torches, banners, heads, coral fans on a wall (the wall variant faces away from it)
+    wall = wall_variant(name)
+    if wall is not None:
         if face_name == "down":
             return None
         if face_name != "up":
-            wall = _state_for(WALL_VARIANTS[name])
-            return [(place_pos, with_props(wall, facing=face_name))]
+            return [(place_pos, with_props(_state_for(wall), facing=face_name, waterlogged=water))]
 
     state = _state_for(name)
     props = STATE_ID_TO_BLOCK.get(state, (name, {}))[1]
     short = name.split(":")[1]
     changes: dict = {}
+
+    if short.endswith("_hanging_sign"):
+        return _hanging_sign(name, short, face_name, yaw, pitch, place_pos, get_block, sneaking, water)
+    if short in ("lantern", "soul_lantern"):
+        return _lantern(state, yaw, pitch, place_pos, get_block, water)
+    if short == "crafter":
+        # CrafterBlock: front opposite the look direction, top up (or the horizontal look for up/down fronts)
+        front = OPPOSITE[looking]
+        top = {"down": OPPOSITE[horizontal], "up": horizontal}.get(front, "up")
+        return [(place_pos, with_props(state, orientation=f"{front}_{top}"))]
 
     if "facing" in props:
         six_way = "up" in _values(name, "facing")
@@ -167,7 +212,9 @@ def placement_states(item_id: str, face: int, cursor: tuple[float, float, float]
             wall = _state_for(name.replace("_sign", "_wall_sign"))
             if wall is not None:
                 return [(place_pos, with_props(wall, facing=face_name))]
-        changes["rotation"] = math.floor((180.0 + yaw) * 16.0 / 360.0 + 0.5) & 15
+        changes["rotation"] = sign_rotation(yaw)
+    if "rotation" in props and short.endswith("_banner"):
+        changes["rotation"] = sign_rotation(yaw)      # BannerBlock: same segment as standing signs
     if "waterlogged" in props:
         existing_name, existing_props = STATE_ID_TO_BLOCK.get(existing_state, ("", {}))
         changes["waterlogged"] = existing_name == "minecraft:water" and existing_props.get("level", "0") == "0"
@@ -189,11 +236,14 @@ def placement_states(item_id: str, face: int, cursor: tuple[float, float, float]
         if head_block is None or not _replaceable(head_block):
             return None
         result = [(place_pos, with_props(state, part="foot")), (head_pos, with_props(state, part="head"))]
-    elif short in ("tall_grass", "large_fern", "sunflower", "lilac", "rose_bush", "peony") and "half" in props:
+    elif short in TALL_PLANTS and "half" in props:
         above = get_block(x, y + 1, z)
         if above is None or not _replaceable(above):
             return None
-        result = [(place_pos, with_props(state, half="lower")), ((x, y + 1, z), with_props(state, half="upper"))]
+        upper = with_props(state, half="upper", waterlogged=_is_water_source(above))
+        result = [(place_pos, with_props(state, half="lower")), ((x, y + 1, z), upper)]
+    if not can_survive(name, place_pos, get_block, water):
+        return None
     return result
 
 
@@ -249,3 +299,153 @@ def _states_of(name: str):
 def _replaceable(state: int) -> bool:
     from handlers.play.blocks import _is_replaceable
     return _is_replaceable(state)
+
+
+# --------------------------------------------------------------------------
+# hanging signs and lanterns
+# --------------------------------------------------------------------------
+
+def _hanging_sign(name, short, face_name, yaw, pitch, place_pos, get_block, sneaking, water):
+    """CeilingHangingSignBlock / WallHangingSignBlock.getStateForPlacement."""
+    if face_name == "up":
+        return None
+    x, y, z = place_pos
+    if face_name == "down":
+        # under a full face it hangs on two chains, square to the player; otherwise (or sneaking) on one
+        above = get_block(x, y + 1, z)
+        attached = sneaking or not _full_bottom_face(above)
+        rotation = sign_rotation(yaw) if attached else _SEGMENT[OPPOSITE[horizontal_direction(yaw)]]
+        state = with_props(_state_for(name), rotation=rotation, attached=attached, waterlogged=water)
+        return [(place_pos, state)]
+    wall = _state_for(name.replace("_hanging_sign", "_wall_hanging_sign"))
+    if wall is None:
+        return None
+    # the sign hangs from the clicked block beside it: its facing is square to the clicked face
+    for direction in looking_directions(yaw, pitch):
+        if direction in ("up", "down") or _axis(direction) == _axis(face_name):
+            continue
+        return [(place_pos, with_props(wall, facing=OPPOSITE[direction], waterlogged=water))]
+    return None
+
+
+def _lantern(state, yaw, pitch, place_pos, get_block, water):
+    """LanternBlock: hang from above or stand on the block below, whichever the player looks at first."""
+    x, y, z = place_pos
+    for direction in looking_directions(yaw, pitch):
+        if direction not in ("up", "down"):
+            continue
+        support = get_block(x, y + 1, z) if direction == "up" else get_block(x, y - 1, z)
+        if support is not None and support != 0 and not _replaceable(support):
+            return [(place_pos, with_props(state, hanging=direction == "up", waterlogged=water))]
+    return None
+
+
+_THIN_SUFFIXES = ("_fence", "_fence_gate", "_wall", "_pane")
+_THIN = frozenset({"minecraft:iron_bars", "minecraft:chain", "minecraft:glass_pane"})
+
+
+def _full_bottom_face(state) -> bool:
+    """Block.isFaceFull(collision shape, DOWN), for the blocks a hanging sign hangs under."""
+    if not state:
+        return False
+    from .rs.blocks import is_full_block
+    name, props = STATE_ID_TO_BLOCK.get(state, ("", {}))
+    if name in _THIN or name.endswith(_THIN_SUFFIXES):
+        return False            # their collision box is a post, not the whole face
+    if name.endswith("_slab"):
+        return props.get("type") in ("bottom", "double")
+    if name.endswith("_stairs"):
+        return props.get("half") == "bottom"
+    return is_full_block(state)
+
+
+def _is_water_source(state) -> bool:
+    """FluidState of the block is a water source (still water or a waterlogged block)."""
+    name, props = STATE_ID_TO_BLOCK.get(state or 0, ("", {}))
+    if name == "minecraft:water":
+        return props.get("level", "0") == "0"
+    return props.get("waterlogged") == "true"
+
+
+# --------------------------------------------------------------------------
+# canSurvive for plants (vanilla mayPlaceOn), checked when placing
+# --------------------------------------------------------------------------
+
+def _block_tag(tag: str) -> frozenset:
+    cached = _TAG_CACHE.get(tag)
+    if cached is None:
+        from protocol.gamedata import tags
+        from .chunk_io import _load_blocks_json
+        if not _BLOCK_NAMES_BY_ID:
+            _BLOCK_NAMES_BY_ID.update({b["id"]: "minecraft:" + b["name"] for b in _load_blocks_json()})
+        ids = tags().get("minecraft:block", {}).get("minecraft:" + tag, [])
+        cached = _TAG_CACHE[tag] = frozenset(_BLOCK_NAMES_BY_ID[i] for i in ids if i in _BLOCK_NAMES_BY_ID)
+    return cached
+
+
+_TAG_CACHE: dict[str, frozenset] = {}
+_BLOCK_NAMES_BY_ID: dict[int, str] = {}
+
+# BushBlock.mayPlaceOn: dirt or farmland
+_BUSHES = frozenset({
+    "dandelion", "poppy", "blue_orchid", "allium", "azure_bluet", "red_tulip", "orange_tulip", "white_tulip",
+    "pink_tulip", "oxeye_daisy", "cornflower", "lily_of_the_valley", "torchflower",
+    "oak_sapling", "spruce_sapling", "birch_sapling", "jungle_sapling", "acacia_sapling", "cherry_sapling",
+    "dark_oak_sapling", "short_grass", "fern", "tall_grass", "large_fern", "sunflower", "lilac", "rose_bush",
+    "peony", "pitcher_plant", "sweet_berry_bush", "pink_petals",
+})
+_ON_FARMLAND = frozenset({"wheat", "carrots", "potatoes", "beetroots", "melon_stem", "pumpkin_stem",
+                          "torchflower_crop", "pitcher_crop"})
+_NETHER_PLANTS = frozenset({"crimson_fungus", "warped_fungus", "crimson_roots", "warped_roots", "nether_sprouts"})
+
+
+def can_survive(name: str, pos, get_block, water: bool = False) -> bool:
+    """Block.canSurvive of plants and floating blocks at ``pos`` (other blocks: always)."""
+    short = name.split(":")[1]
+    x, y, z = pos
+    below_state = get_block(x, y - 1, z)
+    below = STATE_ID_TO_BLOCK.get(below_state or 0, ("minecraft:air", {}))[0]
+
+    def on(*tag_names, extra=()):
+        return below in extra or any(below in _block_tag(t) for t in tag_names)
+
+    if short in _BUSHES:
+        return on("dirt", extra=("minecraft:farmland",))
+    if short == "wither_rose":
+        return on("dirt", extra=("minecraft:farmland", "minecraft:netherrack", "minecraft:soul_sand",
+                                 "minecraft:soul_soil"))
+    if short in _ON_FARMLAND:
+        return below == "minecraft:farmland"
+    if short == "nether_wart":
+        return below == "minecraft:soul_sand"
+    if short == "dead_bush":
+        return on("dead_bush_may_place_on")
+    if short in ("azalea", "flowering_azalea", "mangrove_propagule"):
+        return on("dirt", extra=("minecraft:farmland", "minecraft:clay"))
+    if short in _NETHER_PLANTS:
+        return on("nylium", "dirt", extra=("minecraft:farmland", "minecraft:mycelium", "minecraft:soul_soil"))
+    if short in ("bamboo", "bamboo_sapling"):
+        return on("bamboo_plantable_on", extra=("minecraft:bamboo", "minecraft:bamboo_sapling"))
+    if short == "big_dripleaf":
+        return on("big_dripleaf_placeable", extra=("minecraft:big_dripleaf", "minecraft:big_dripleaf_stem"))
+    if short == "small_dripleaf":
+        return on("small_dripleaf_placeable") or (water and on("dirt", extra=("minecraft:farmland",)))
+    if short == "cactus":
+        return on("sand", extra=("minecraft:cactus",))
+    if short == "sugar_cane":
+        if below == "minecraft:sugar_cane":
+            return True
+        if not on("dirt", "sand"):
+            return False
+        return any(_is_water_source(get_block(x + dx, y - 1, z + dz))
+                   or STATE_ID_TO_BLOCK.get(get_block(x + dx, y - 1, z + dz) or 0, ("", {}))[0]
+                   in ("minecraft:water", "minecraft:frosted_ice")
+                   for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+    if short in ("chorus_flower", "chorus_plant"):
+        return below in ("minecraft:end_stone", "minecraft:chorus_plant")
+    if short in ("lily_pad", "frogspawn"):
+        # WaterlilyBlock / FrogspawnBlock: on a water source (lily pads also on ice), nothing above
+        if short == "lily_pad" and below in ("minecraft:ice", "minecraft:frosted_ice"):
+            return not water
+        return _is_water_source(below_state) and not water
+    return True

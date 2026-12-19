@@ -96,6 +96,16 @@ async def handle_use_item(conn, payload, server) -> bool:
         return False
     item_id = held.item_id
 
+    if item_id in ("minecraft:lily_pad", "minecraft:frogspawn"):
+        # PlaceOnWaterBlockItem: ray to a water source, place on the block above it
+        hit = water_source_hit(conn, server)
+        if hit is None:
+            return False
+        from handlers.play.blocks import _use_item_on
+        x, y, z = hit
+        await _use_item_on(conn, server, 0, x, y + 1, z, 1, (0.5, 0.0, 0.5), place_at_target=True)
+        return True
+
     if item_id == "minecraft:milk_bucket":
         await clear_effects(conn)
         _replace_held(conn, inv, held, "minecraft:bucket")
@@ -121,6 +131,42 @@ async def handle_use_item(conn, payload, server) -> bool:
         _consume_held(conn, inv, held)
     await _sync_slot(conn)
     return True
+
+
+def water_source_hit(conn, server, reach: float | None = None):
+    """
+    The water source block the player looks at (ClipContext.Fluid.SOURCE_ONLY),
+    or None when another block is in the way or nothing is in reach.
+    """
+    import math
+    from handlers.play.blocks import _get_block_at
+    from world.chunk_io import STATE_ID_TO_BLOCK
+    from world.placement import _is_water_source
+    if reach is None:
+        reach = 5.0 if getattr(conn, "gamemode", "survival") == "creative" else 4.5
+    yaw, pitch = math.radians(getattr(conn, "yaw", 0.0)), math.radians(getattr(conn, "pitch", 0.0))
+    dx, dy, dz = -math.sin(yaw) * math.cos(pitch), -math.sin(pitch), math.cos(yaw) * math.cos(pitch)
+    ex = conn.x
+    ey = conn.y + (1.27 if getattr(conn, "sneaking", False) else 1.62)
+    ez = conn.z
+    last = None
+    steps = int(reach / 0.05)
+    for i in range(1, steps + 1):
+        t = i * 0.05
+        pos = (math.floor(ex + dx * t), math.floor(ey + dy * t), math.floor(ez + dz * t))
+        if pos == last:
+            continue
+        last = pos
+        state = _get_block_at(server, *pos)
+        if not state:
+            continue
+        if _is_water_source(state):
+            return pos
+        name = STATE_ID_TO_BLOCK.get(state, ("", {}))[0]
+        if name in ("minecraft:water", "minecraft:bubble_column"):
+            continue          # flowing water: the ray goes through
+        return None
+    return None
 
 
 async def _splash(conn, server, potion_name, lingering: bool):

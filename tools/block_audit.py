@@ -106,6 +106,11 @@ _ON_DIRT_KEYS = ("sapling", "_tulip", "orchid", "daisy", "allium", "bluet", "pop
                  "big_dripleaf", "small_dripleaf")
 _ON_DIRT = {"bamboo", "azalea", "flowering_azalea", "pink_petals"}
 
+# vanilla allows these on bare stone: vines need a sturdy face, mushrooms only darkness (not modelled here)
+_STONE_OK = {"twisting_vines", "weeping_vines", "brown_mushroom", "red_mushroom"}
+# placed with Use Item (ray to a water source), not Use Item On
+_ON_WATER = {"lily_pad", "frogspawn"}
+
 _CONNECTING_SUFFIXES = ("_fence", "_wall", "_pane")
 _CONNECTING = {"glass_pane", "iron_bars"}
 
@@ -312,6 +317,16 @@ class Auditor:
         pos = (target[0] + dx, target[1] + dy, target[2] + dz)
         return server, pos, self.get(server, *pos)
 
+    def place_on_water(self, item):
+        """Use Item while looking down at a water source at (0, 63, 0)."""
+        from handlers.play.effects import handle_use_item
+        server, _ = self.world()
+        self.put(server, 0, 63, 0, self.S("water"))
+        conn = self.conn(item, yaw=0.0, pitch=46.0, pos=(0.5, 64.0, -1.5))
+        del self.capture.messages[:]
+        self.run(handle_use_item(conn, b"", server))
+        return server, (0, 64, 0), self.get(server, 0, 64, 0)
+
     def dig(self, server, pos, tool, gamemode="survival"):
         import handlers.play.blocks as hb
         x, y, z = pos
@@ -412,6 +427,8 @@ class Auditor:
         if short in ("kelp", "seagrass", "sea_pickle") or "coral" in short:
             env[(0, 64, 0)] = self.S("water")
             return self.stone, env
+        if short == "small_dripleaf":
+            return self.S("moss_block"), env
         if short in _ON_NYLIUM:
             return self.S("crimson_nylium"), env
         if short in ("chorus_flower", "chorus_plant"):
@@ -490,7 +507,10 @@ class Auditor:
             row["place"] = "N/A"
             return None
         support, env, face, target, cursor = self.placement_context(short, how)
-        server, pos, state = self.place(item, support, face, target=target, env=env, cursor=cursor)
+        if short in _ON_WATER:
+            server, pos, state = self.place_on_water(item)
+        else:
+            server, pos, state = self.place(item, support, face, target=target, env=env, cursor=cursor)
         if self.capture.messages:
             row["place"] = "ERR"
             issues.append("P:放置异常 " + self.capture.messages[0][:100])
@@ -510,7 +530,7 @@ class Auditor:
                        for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1))):
                 issues.append("S2:床头未放置")
 
-        if how is None and support not in (None, self.stone) and short not in ("farmland",):
+        if how is None and support not in (None, self.stone) and short not in _STONE_OK:
             # vanilla canSurvive: a plant cannot be put on bare stone
             _, _, on_stone = self.place(item, self.stone)
             if self.name_of(on_stone) == name:
@@ -530,6 +550,8 @@ class Auditor:
     def check_orientation(self, item, name, short, props, support, env, face, target, cursor, issues):
         keys = [p for p in ("facing", "rotation", "axis", "half", "type", "face", "attachment", "hanging",
                             "orientation") if p in props]
+        if short in TALL_PLANTS or short == "pitcher_crop":
+            keys = [k for k in keys if k != "half"]       # always the lower half (S2 checks the upper one)
         if not keys:
             return
         seen = set()

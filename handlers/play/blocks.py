@@ -570,8 +570,10 @@ async def _handle_block_place(conn: Connection, payload: bytes, server):
 
 async def _use_item_on(conn: Connection, server, hand: int,
                        target_x: int, target_y: int, target_z: int, face: int,
-                       cursor: tuple[float, float, float] = (0.5, 0.5, 0.5)):
-    """Use Item On 的实际逻辑: 方块交互优先, 其次放置手持方块。"""
+                       cursor: tuple[float, float, float] = (0.5, 0.5, 0.5),
+                       place_at_target: bool = False):
+    """Use Item On 的实际逻辑: 方块交互优先, 其次放置手持方块。
+    place_at_target: 放在被点的 (空气) 位置本身, 用于原版 PlaceOnWaterBlockItem (睡莲/蛙卵)。"""
     from world.block_behavior import (
         get_block_behavior, container_manager,
     )
@@ -634,7 +636,7 @@ async def _use_item_on(conn: Connection, server, hand: int,
     # 3. Attempt block placement
     # Clicking a replaceable block (grass, fern, a single snow layer...) puts
     # the new block in its place, like vanilla BlockPlaceContext.
-    if target_block != AIR and _is_replaceable(target_block):
+    if place_at_target or (target_block != AIR and _is_replaceable(target_block)):
         place_x, place_y, place_z = target_x, target_y, target_z
     else:
         dx, dy, dz = FACE_OFFSETS.get(face, (0, 1, 0))
