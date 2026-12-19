@@ -458,12 +458,8 @@ async def _handle_close_container(conn: Connection, payload: bytes, server=None)
     if getattr(conn, '_open_window_id', None) != window_id:
         return
 
-    from world.block_behavior import container_manager, container_view
-    pos = getattr(conn, '_open_container_pos', None)
-    if pos is not None and getattr(conn, '_open_container_type', 'block') == 'block':
-        view = container_view(*pos)
-        for part in getattr(view, "positions", (pos,)):
-            container_manager.remove_viewer(*part, conn.entity_id)
+    from world.block_behavior import close_block_menu
+    await close_block_menu(conn, server)
 
     from world.enchanting_window import return_inputs
     from world.inventory_interactions import _drop_stack

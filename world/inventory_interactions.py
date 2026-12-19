@@ -152,6 +152,19 @@ def _write_window_slot(conn, location, item):
         opened[1].items[idx] = item
 
 
+def _may_place(conn, location, item) -> bool:
+    """Slot.mayPlace: block container slots can refuse items (world.block_behavior.container_may_place)."""
+    if item is None or item.is_empty or location[0] != 'block':
+        return True
+    opened = _open_container(conn, getattr(conn, '_open_window_id', -1))
+    if opened is None or opened[0] != 'block':
+        return True
+    from .block_behavior import container_may_place
+    container = opened[1]
+    owner_of = getattr(container, "owner_of", None)       # double chests: (pos, slot) of a part
+    return container_may_place(container, location[1], item.item_id) if owner_of is None else True
+
+
 # --------------------------------------------------
 # Basic clicks
 # --------------------------------------------------
@@ -160,6 +173,17 @@ def _click_basic(conn, location, button: int):
     """Mode 0 left/right click."""
     slot_item = _read_window_slot(conn, location)
     cursor = conn.inventory_obj.carried_item
+    if cursor is not None and not cursor.is_empty and not _may_place(conn, location, cursor):
+        # AbstractContainerMenu.doClick: the cursor cannot go in; a matching stack is picked up into it
+        if slot_item is not None and not slot_item.is_empty and slot_item.can_stack_with(cursor):
+            moved = min(slot_item.count if button == 0 else 1, cursor.max_stack_size - cursor.count)
+            if moved > 0:
+                cursor.count += moved
+                slot_item.count -= moved
+                if slot_item.count <= 0:
+                    _write_window_slot(conn, location, None)
+                conn.inventory_obj.state_id += 1
+        return
 
     if button == 0:  # left click
         if cursor is None or cursor.is_empty:
@@ -326,6 +350,8 @@ def _click_shift(conn, window_id: int, location):
         if opened is None:
             return
         dest = opened[1].ender_chest if opened[0] == 'ender_chest' else opened[1].items
+        if opened[0] == 'block' and not _may_place(conn, ('block', 0), item):
+            return
         _write_window_slot(conn, location, None)
         leftover = _insert_stack_into_slots(item, dest, list(range(len(dest))))
         if leftover > 0:
@@ -347,6 +373,8 @@ def _click_shift(conn, window_id: int, location):
 def _click_number_key(conn, location, hotbar_slot: int):
     clicked = _read_window_slot(conn, location)
     hotbar_item = conn.inventory_obj.get_slot(hotbar_slot)
+    if not _may_place(conn, location, hotbar_item):
+        return
     _write_window_slot(conn, location, hotbar_item)
     conn.inventory_obj.set_slot(hotbar_slot, clicked)
 
@@ -431,7 +459,7 @@ def _drag_end(conn, window_id: int, drag_button: int, player_slot_mapper,
     valid = []
     for raw_slot in sorted(drag_slots):
         location = window_slot_location(conn, window_id, raw_slot, player_slot_mapper)
-        if location is not None and location[0] != 'craft_result':
+        if location is not None and location[0] != 'craft_result' and _may_place(conn, location, cursor):
             valid.append(location)
     if not valid:
         return False
