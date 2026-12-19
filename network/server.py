@@ -1042,6 +1042,12 @@ class MinecraftServer:
 
     async def _handle_player_leave(self, conn: Connection):
         """处理玩家离开游戏。"""
+        from world.block_behavior import close_block_menu
+        try:
+            await close_block_menu(conn, self)      # the menu closes with the player (barrel lid etc.)
+        except Exception as e:
+            logging.getLogger(__name__).debug(f"closing {conn.username}'s container failed: {e}")
+        conn._open_container_pos = None
         from handlers.play import build_player_info_remove, build_remove_entities
         from protocol.packet_map import get_clientbound_packet
 

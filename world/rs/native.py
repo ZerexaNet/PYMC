@@ -392,6 +392,9 @@ class NativeRedstoneEngine(RedstoneEngine):
                     flags = 1 | 4
                 records.append((0, pos[0], pos[1], pos[2], slot, stack, flags))
             return records
+        if getattr(view, "type", "") == "shulker_box":
+            # ShulkerBoxBlockEntity.canPlaceItemThroughFace: every slot, checked per item
+            return [(0, pos[0], pos[1], pos[2], slot, items[slot], 2 | 4) for slot in range(len(items))]
         if getattr(view, "type", "") == "brewing_stand" and len(items) >= 5:
             # BrewingStandBlockEntity.getSlotsForFace / canPlaceItem / canTakeItemThroughFace
             records = []
@@ -417,6 +420,9 @@ class NativeRedstoneEngine(RedstoneEngine):
             from ..crafting import FUEL_VALUES
             proto = self._item_proto[item]
             container = self._owner_container(kind, a, b, c)
+            if proto is not None and getattr(container, "type", "") == "shulker_box":
+                from ..block_behavior import container_may_place
+                return 1 if container_may_place(container, slot, proto.item_id) else 0
             if proto is not None and getattr(container, "type", "") == "brewing_stand":
                 from ..block_behavior import brewing_can_place
                 return 1 if brewing_can_place(container, slot, proto.item_id) else 0

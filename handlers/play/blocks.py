@@ -277,8 +277,9 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
     # Check if we should drop the container's contents
     container = container_manager.get_container(x, y, z)
     if container is not None:
-        # Drop container contents before removing
-        if conn.gamemode in ("survival", "adventure"):
+        # Drop container contents before removing (Containers.dropContentsOnDestroy: in every game
+        # mode). Shulker boxes keep the old survival-only spill until dropped items carry contents.
+        if conn.gamemode in ("survival", "adventure") or getattr(container, "type", "") != "shulker_box":
             for item in container.items:
                 if item is not None and not item.is_empty:
                     entity = server.entity_manager.create_item(
@@ -739,8 +740,10 @@ async def _use_item_on(conn: Connection, server, hand: int,
         container_manager.get_or_create(place_x, place_y, place_z, "enchanting_table")
     elif placed_name.endswith("anvil"):
         container_manager.get_or_create(place_x, place_y, place_z, "anvil")
-    elif placed_name in ("minecraft:dropper", "minecraft:dispenser"):
+    elif placed_name in ("minecraft:dropper", "minecraft:dispenser", "minecraft:barrel"):
         container_manager.get_or_create(place_x, place_y, place_z, placed_name.split(":")[1])
+    elif placed_name.endswith("shulker_box"):
+        container_manager.get_or_create(place_x, place_y, place_z, "shulker_box")
 
     # Consume the item from inventory
     _consume_placement_item(conn, item_name)

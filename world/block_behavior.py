@@ -1180,6 +1180,15 @@ def brewing_mixes(container) -> list:
     return out
 
 
+def container_may_place(container, slot: int, item_id: str) -> bool:
+    """Slot.mayPlace for block container slots that restrict items (by hand or by hopper).
+    Shulker boxes: ShulkerBoxSlot / ShulkerBoxBlockEntity.canPlaceItemThroughFace refuse items
+    that cannot go inside containers (Item.canFitInsideContainerItems: shulker boxes)."""
+    if getattr(container, "type", "") == "shulker_box":
+        return not item_id.endswith("shulker_box")
+    return True
+
+
 def brewing_can_place(container, slot: int, item_id: str) -> bool:
     """BrewingStandBlockEntity.canPlaceItem."""
     if slot == 3:
@@ -1937,6 +1946,133 @@ class JukeboxBehavior(BlockBehavior):
 # Block Behavior Registry
 # --------------------------------------------------
 
+# --------------------------------------------------
+# Container menus: barrel, shulker boxes, hopper, dispenser, dropper
+# --------------------------------------------------
+
+def _container_sound_pitch() -> float:
+    import random as _random
+    return _random.random() * 0.1 + 0.9          # level.random.nextFloat() * 0.1F + 0.9F
+
+
+class ContainerMenuBehavior(BlockBehavior):
+    """BaseContainerBlockEntity.createMenu: the block's slots and the player's 36, in vanilla order."""
+
+    def __init__(self, container_type: str, menu: str, title: str):
+        self.container_type = container_type
+        self.menu = menu
+        self.title = title
+
+    def can_open(self, server, x: int, y: int, z: int) -> bool:
+        return True
+
+    async def on_use(self, conn, server, x: int, y: int, z: int, face: int, hand: int) -> bool:
+        if getattr(conn, "gamemode", "survival") == "spectator" or not self.can_open(server, x, y, z):
+            return True                     # InteractionResult.CONSUME: no menu, no placement
+        container = container_manager.get_or_create(x, y, z, self.container_type)
+        from world.inventory import send_open_container, send_container_content
+        window_id = container_manager.allocate_window_id()
+        conn._open_window_id = window_id
+        conn._open_container_pos = (x, y, z)
+        conn._open_container_type = 'block'
+        await send_open_container(conn, window_id, self.menu, {"translate": self.title})
+        slots = list(container.items)
+        inv = getattr(conn, 'inventory_obj', None)
+        if inv is not None:
+            slots.extend(inv.get_slot(i) for i in range(9, 36))
+            slots.extend(inv.get_slot(i) for i in range(9))
+        await send_container_content(conn, window_id, slots)
+        before = len(container.viewers)
+        container_manager.add_viewer(x, y, z, conn.entity_id)
+        if len(container.viewers) != before:
+            await self.viewers_changed(server, x, y, z, before, len(container.viewers))
+        return True
+
+    async def viewers_changed(self, server, x: int, y: int, z: int, before: int, after: int) -> None:
+        """startOpen / stopOpen (ContainerOpenersCounter)."""
+
+    def is_interactive(self) -> bool:
+        return True
+
+
+class BarrelBehavior(ContainerMenuBehavior):
+    """BarrelBlockEntity openersCounter: open=true and a sound for the first viewer, the reverse for the last."""
+
+    def __init__(self):
+        super().__init__("barrel", "minecraft:generic_9x3", "container.barrel")
+
+    async def viewers_changed(self, server, x, y, z, before, after):
+        if (before == 0) == (after == 0):
+            return
+        from world.editing import get_world_block, set_world_block
+        from world.placement import with_props
+        from handlers.play.blocks import _broadcast_block_change
+        state = get_world_block(server, x, y, z)
+        if state is None:
+            return
+        opened = after > 0
+        new_state = with_props(state, open=str(opened).lower())
+        if new_state != state:
+            set_world_block(server, x, y, z, new_state)
+            await _broadcast_block_change(server, x, y, z, new_state)
+        if hasattr(server, "play_sound"):
+            await server.play_sound((x, y, z), "minecraft:block.barrel." + ("open" if opened else "close"),
+                                    0.5, _container_sound_pitch(), 1)
+
+
+class ShulkerBoxBehavior(ContainerMenuBehavior):
+    """ShulkerBoxBlock.useWithoutItem / ShulkerBoxBlockEntity.startOpen, stopOpen."""
+
+    def __init__(self):
+        super().__init__("shulker_box", "minecraft:shulker_box", "container.shulkerBox")
+
+    def can_open(self, server, x, y, z) -> bool:
+        # canOpen: the lid's half-block box in front must be free. Approximation: the block
+        # in front has no collision box (a block with any collision box counts as blocking).
+        from world.editing import get_world_block
+        from world.block_shapes import no_collision_states
+        from world.chunk_io import STATE_ID_TO_BLOCK
+        state = get_world_block(server, x, y, z)
+        facing = STATE_ID_TO_BLOCK.get(state or 0, ("", {}))[1].get("facing", "up")
+        dx, dy, dz = {"up": (0, 1, 0), "down": (0, -1, 0), "north": (0, 0, -1), "south": (0, 0, 1),
+                      "west": (-1, 0, 0), "east": (1, 0, 0)}[facing]
+        front = get_world_block(server, x + dx, y + dy, z + dz)
+        return not front or front in no_collision_states()
+
+    async def viewers_changed(self, server, x, y, z, before, after):
+        from world.editing import get_world_block
+        from world.chunk_io import STATE_ID_TO_BLOCK
+        state = get_world_block(server, x, y, z)
+        name = STATE_ID_TO_BLOCK.get(state or 0, ("minecraft:shulker_box", {}))[0]
+        if hasattr(server, "_send_block_action"):
+            await server._send_block_action((x, y, z), name, 1, after)
+        if hasattr(server, "play_sound") and (before == 0) != (after == 0):
+            await server.play_sound((x, y, z), "minecraft:block.shulker_box." + ("open" if after else "close"),
+                                    0.5, _container_sound_pitch(), 1)
+
+
+async def close_block_menu(conn, server) -> None:
+    """The player stops viewing the block container they have open (menu closed or player left)."""
+    pos = getattr(conn, '_open_container_pos', None)
+    if pos is None or getattr(conn, '_open_container_type', 'block') != 'block':
+        return
+    view = container_view(*pos)
+    for part in getattr(view, "positions", (pos,)):
+        container = container_manager.get_container(*part)
+        if container is None:
+            continue
+        before = len(container.viewers)
+        container_manager.remove_viewer(*part, conn.entity_id)
+        if len(container.viewers) == before or server is None:
+            continue
+        from world.editing import get_world_block
+        from world.chunk_io import STATE_ID_TO_BLOCK
+        name = STATE_ID_TO_BLOCK.get(get_world_block(server, *part) or 0, ("", {}))[0]
+        behavior = BLOCK_BEHAVIORS.get(name)
+        if isinstance(behavior, ContainerMenuBehavior):
+            await behavior.viewers_changed(server, *part, before, len(container.viewers))
+
+
 BLOCK_BEHAVIORS: dict[str, BlockBehavior] = {
     # Chests
     "minecraft:chest": ChestBehavior(),
@@ -1957,6 +2093,11 @@ BLOCK_BEHAVIORS: dict[str, BlockBehavior] = {
     "minecraft:enchanting_table": EnchantingTableBehavior(),
     # Ender chest
     "minecraft:ender_chest": EnderChestBehavior(),
+    # Other containers
+    "minecraft:barrel": BarrelBehavior(),
+    "minecraft:hopper": ContainerMenuBehavior("hopper", "minecraft:hopper", "container.hopper"),
+    "minecraft:dispenser": ContainerMenuBehavior("dispenser", "minecraft:generic_3x3", "container.dispenser"),
+    "minecraft:dropper": ContainerMenuBehavior("dropper", "minecraft:generic_3x3", "container.dropper"),
     # Doors
     "minecraft:oak_door": DoorBehavior(),
     "minecraft:spruce_door": DoorBehavior(),
@@ -2048,6 +2189,12 @@ BLOCK_BEHAVIORS: dict[str, BlockBehavior] = {
     "minecraft:stone_button": BlockBehavior(),
     "minecraft:oak_button": BlockBehavior(),
 }
+
+
+_SHULKER = ShulkerBoxBehavior()
+BLOCK_BEHAVIORS.update({"minecraft:" + (color + "_" if color else "") + "shulker_box": _SHULKER for color in (
+    "", "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray",
+    "cyan", "purple", "blue", "brown", "green", "red", "black")})
 
 
 def get_block_behavior(block_name: str) -> BlockBehavior | None:
