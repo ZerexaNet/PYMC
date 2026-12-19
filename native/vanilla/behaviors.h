@@ -671,6 +671,36 @@ struct Door : Behavior {
     }
 };
 
+// DoublePlantBlock.updateShape (world/rs/blocks.py DoublePlant)
+struct DoublePlant : Behavior {
+    int self;
+    explicit DoublePlant(int s) : self(s) {}
+    int update_shape(Level& L, int st, Dir d, int ns, Pos, Pos) override {
+        const std::string& half = L.table.prop(st, "half");
+        if (axis(d) == 1 && (half == "lower") == (d == UP)) {
+            if (L.is_block(ns, self) && L.table.prop(ns, "half") != half) return st;
+            return 0;
+        }
+        return st;
+    }
+};
+
+// BedBlock.updateShape (world/rs/blocks.py Bed)
+struct Bed : Behavior {
+    int self;
+    explicit Bed(int s) : self(s) {}
+    int update_shape(Level& L, int st, Dir d, int ns, Pos, Pos) override {
+        Dir f = facing(L, st);
+        bool foot = L.table.is(st, "part", "foot");
+        if (d == (foot ? f : OPPD[f])) {
+            if (L.is_block(ns, self) && L.table.prop(ns, "part") != L.table.prop(st, "part"))
+                return L.table.with(st, "occupied", L.table.prop(ns, "occupied"));
+            return 0;
+        }
+        return st;
+    }
+};
+
 struct Trapdoor : Behavior {
     void neighbor_changed(Level& L, int st, Pos pos, int, Pos, bool) override {
         bool powered = L.has_neighbor_signal(pos);
@@ -1504,6 +1534,10 @@ inline void build_registry(Level& L) {
             else if (s == "stone_pressure_plate" || s == "polished_blackstone_pressure_plate") kind = 1;
             add(i, new PressurePlate(i, kind));
         } else if (ends_with(s, "_door")) add(i, new Door(i));
+        else if (ends_with(s, "_bed")) add(i, new Bed(i));
+        else if (s == "tall_grass" || s == "large_fern" || s == "sunflower" || s == "lilac" || s == "rose_bush" ||
+                 s == "peony" || s == "pitcher_plant" || s == "tall_seagrass" || s == "small_dripleaf")
+            add(i, new DoublePlant(i));
         else if (ends_with(s, "_trapdoor")) add(i, new Trapdoor());
         else if (ends_with(s, "_fence_gate")) add(i, new FenceGate());
         else if (s == "dispenser" || s == "dropper") add(i, new Dispenser(i, s == "dropper"));
