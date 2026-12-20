@@ -854,6 +854,32 @@ struct Dispenser : Behavior {
     int analog_output(Level& L, int, Pos pos) override { return container_signal(L, pos); }
 };
 
+// CrafterBlock: a rising signal sets triggered and schedules a craft 4 ticks later; a falling one
+// clears triggered and crafting. The craft itself runs in Python (world/crafter.py, FX_CRAFT).
+struct Crafter : Behavior {
+    int self;
+    explicit Crafter(int s) : self(s) {}
+    void neighbor_changed(Level& L, int st, Pos pos, int, Pos, bool) override {
+        bool powered = L.has_neighbor_signal(pos);
+        bool triggered = prop_true(L, st, "triggered");
+        if (powered && !triggered) {
+            L.schedule_tick(pos, self, 4);
+            L.set_block(pos, L.table.with(st, "triggered", true), UPDATE_CLIENTS);
+        } else if (!powered && triggered) {
+            L.set_block(pos, L.table.with(L.table.with(st, "triggered", false), "crafting", false), UPDATE_CLIENTS);
+        }
+    }
+    void on_placed_by_player(Level& L, int st, Pos pos) override {
+        if (L.has_neighbor_signal(pos) && !prop_true(L, st, "triggered")) {
+            L.set_block(pos, L.table.with(st, "triggered", true), UPDATE_CLIENTS);
+            L.schedule_tick(pos, self, 4);
+        }
+    }
+    void tick(Level& L, int, Pos pos) override { L.effect(FX_CRAFT, pos, 0, 0); }
+    bool has_analog_output(int) override { return true; }
+    int analog_output(Level& L, int, Pos pos) override { return container_signal(L, pos); }
+};
+
 struct HopperBlock : Behavior {
     int self;
     explicit HopperBlock(int s) : self(s) {}
@@ -1697,8 +1723,9 @@ inline void build_registry(Level& L) {
         else if (s == "chest" || s == "trapped_chest") add(i, new ChestBlock(i));
         else if (s == "composter") add(i, new Composter(i));
         else if (s == "lectern") add(i, new Lectern(i));
+        else if (s == "crafter") add(i, new Crafter(i));
         else if (s == "barrel" || s == "furnace" || s == "blast_furnace" ||
-                 s == "smoker" || s == "brewing_stand" || s == "crafter" || ends_with(s, "shulker_box"))
+                 s == "smoker" || s == "brewing_stand" || ends_with(s, "shulker_box"))
             add(i, new Container());
         else if (s == "water_cauldron" || s == "powder_snow_cauldron") add(i, new LeveledAnalog("level", 0));
         else if (s == "cake") add(i, new LeveledAnalog("bites", 1));

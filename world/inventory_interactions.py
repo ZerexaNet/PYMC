@@ -101,6 +101,8 @@ def window_slot_location(conn, window_id: int, slot_idx: int, player_slot_mapper
     container_size = len(opened[1].items if opened[0] == 'block' else opened[1].ender_chest)
     if opened[0] == 'block' and getattr(opened[1], 'type', '') == 'anvil' and slot_idx == 2:
         return ('anvil_result', 0)              # take only; see world/enchanting_window.py
+    if opened[0] == 'block' and getattr(opened[1], 'type', '') == 'crafter' and slot_idx == 45:
+        return ('crafter_result', 0)            # NonInteractiveResultSlot; see world/crafter.py
     if opened[0] == 'block':
         from .workstations import result_slot
         result = result_slot(getattr(opened[1], 'type', ''))
@@ -134,6 +136,8 @@ def _read_window_slot(conn, location):
     if kind == 'menu_result':
         opened = _open_container(conn, getattr(conn, '_open_window_id', -1))
         return opened[1].items[idx] if opened is not None and opened[0] == 'block' else None
+    if kind == 'crafter_result':
+        return None             # display only: nothing can be taken from it
     opened = _open_container(conn, getattr(conn, '_open_window_id', -1))
     if opened is not None and opened[0] == 'block':
         return opened[1].items[idx]
@@ -147,7 +151,7 @@ def _write_window_slot(conn, location, item):
     if kind == 'player':
         conn.inventory_obj.set_slot(idx, item)
         return
-    if kind in ('craft_result', 'menu_result'):
+    if kind in ('craft_result', 'menu_result', 'crafter_result'):
         return                  # result slots are only taken (see _click_result)
     if kind == 'anvil_result':
         # the result is only ever taken: placing items on it is refused
@@ -183,7 +187,7 @@ def _slot_limit(conn, location, item) -> int:
 
 def _may_place(conn, location, item) -> bool:
     """Slot.mayPlace: block container slots can refuse items (world.block_behavior.container_may_place)."""
-    if location[0] in ('menu_result', 'anvil_result') and item is not None and not item.is_empty:
+    if location[0] in ('menu_result', 'anvil_result', 'crafter_result') and item is not None and not item.is_empty:
         return False            # result slots never take items
     if item is None or item.is_empty or location[0] != 'block':
         return True
@@ -404,6 +408,17 @@ def _click_shift(conn, window_id: int, location):
                 else:
                     inv.state_id += 1
                 return
+        if opened[0] == 'block' and getattr(opened[1], 'type', '') == 'crafter':
+            # CrafterMenu.quickMoveStack: into the grid slots that are not disabled
+            from .crafter import GRID, slot_accepts
+            targets = [slot for slot in range(GRID) if slot_accepts(opened[1], slot)]
+            if not targets:
+                return
+            _write_window_slot(conn, location, None)
+            left = _insert_stack_into_slots(item, dest, targets)
+            _write_window_slot(conn, location, item if left > 0 else None)
+            inv.state_id += 1
+            return
         from .workstations import is_workstation, quick_move_slots
         if opened[0] == 'block' and is_workstation(opened[1]):
             # StonecutterMenu / GrindstoneMenu / ItemCombinerMenu.quickMoveStack
@@ -687,6 +702,9 @@ def _window_contents(conn, window_id: int):
     opened = _open_container(conn, window_id)
     if opened is not None and opened[0] == 'lectern':
         return list(opened[1].items[:1])
+    if opened is not None and opened[0] == 'block' and getattr(opened[1], 'type', '') == 'crafter':
+        from .crafter import window_slots
+        return window_slots(opened[1], inv)
     slots = _container_slots(conn, window_id)
     if slots is None:
         return None
@@ -722,6 +740,11 @@ async def handle_container_click(conn, payload: bytes, server, player_slot_mappe
         return
     if window_id != 0 and _open_container(conn, window_id)[0] == 'lectern':
         # the lectern screen has no slots to click (LecternMenu.quickMoveStack moves nothing)
+        await _sync_open_container(conn, window_id)
+        return
+    if window_id != 0 and slot_idx == 45 and _open_container(conn, window_id)[0] == 'block' \
+            and getattr(_open_container(conn, window_id)[1], 'type', '') == 'crafter':
+        # the crafter's result slot only shows the result (NonInteractiveResultSlot)
         await _sync_open_container(conn, window_id)
         return
 

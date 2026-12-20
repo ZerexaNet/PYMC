@@ -1354,6 +1354,32 @@ class Composter(Block):
         return int(prop(state, "level", 0))
 
 
+class Crafter(Container):
+    """CrafterBlock: a rising signal sets triggered and schedules a craft 4 ticks later; a falling
+    one clears triggered and crafting. The craft itself is world/crafter.py (the "craft" effect)."""
+
+    def __init__(self):
+        super().__init__("minecraft:crafter")
+
+    def neighbor_changed(self, level, state, pos, source, from_pos, moved):
+        powered = level.has_neighbor_signal(pos)
+        triggered = prop(state, "triggered") == "true"
+        if powered and not triggered:
+            level.schedule_tick(pos, self.name, 4)
+            level.set_block(pos, with_props(state, triggered="true"), UPDATE_CLIENTS)
+        elif not powered and triggered:
+            level.set_block(pos, with_props(state, triggered="false", crafting="false"), UPDATE_CLIENTS)
+
+    def on_placed_by_player(self, level, state, pos):
+        # getStateForPlacement: triggered = hasNeighborSignal; setPlacedBy: a triggered crafter crafts
+        if level.has_neighbor_signal(pos) and prop(state, "triggered") != "true":
+            level.set_block(pos, with_props(state, triggered="true"), UPDATE_CLIENTS)
+            level.schedule_tick(pos, self.name, 4)
+
+    def tick(self, level, state, pos):
+        level.effects.append(("craft", {"pos": pos}))
+
+
 class Lectern(Block):
     """LecternBlock: a page turn (world/lectern.py) powers it; it switches off 2 ticks later
     (signalPageChange / tick). Comparators read the page through container_signal."""
@@ -1398,6 +1424,9 @@ def container_signal(pos) -> int:
     if held is not None and held.type == "lectern":
         from ..lectern import comparator_signal
         return comparator_signal(held)
+    if held is not None and held.type == "crafter":
+        from ..crafter import comparator_signal as crafter_signal
+        return crafter_signal(held)
     container = container_view(*pos)
     if container is None or not len(container.items):
         return 0
@@ -1913,8 +1942,10 @@ def build_registry() -> dict:
             add(Composter())
         elif short == "lectern":
             add(Lectern())
+        elif short == "crafter":
+            add(Crafter())
         elif short in ("barrel", "furnace", "blast_furnace", "smoker",
-                       "brewing_stand", "crafter") or short.endswith("shulker_box"):
+                       "brewing_stand") or short.endswith("shulker_box"):
             add(Container(name))
         elif short in ("water_cauldron", "powder_snow_cauldron"):
             add(LeveledAnalog(name, "level"))
