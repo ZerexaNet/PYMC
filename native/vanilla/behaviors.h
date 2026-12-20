@@ -1122,6 +1122,69 @@ struct NeedsSupportBelow : Behavior {
     }
 };
 
+// ------------------------------------------- plants (world/rs/blocks.py SurvivalTicked ...)
+enum { PF_SOLID = 1, PF_LIQUID = 2, PF_WATER = 4, PF_LAVA = 8, PF_DIRT = 16, PF_SAND = 32,
+       PF_BAMBOO_SOIL = 64, PF_FROSTED_ICE = 128 };
+
+// updateShape schedules a tick when the block cannot survive; the tick breaks it with drops
+struct SurvivalTicked : Behavior {
+    int self;
+    explicit SurvivalTicked(int s) : self(s) {}
+    virtual bool can_survive(Level& L, Pos pos) = 0;
+    int update_shape(Level& L, int st, Dir, int, Pos pos, Pos) override {
+        if (!can_survive(L, pos)) L.schedule_tick(pos, self, 1);
+        return st;
+    }
+    void tick(Level& L, int, Pos pos) override {
+        if (!can_survive(L, pos)) L.destroy_block(pos, true);
+    }
+};
+
+// CactusBlock.canSurvive
+struct Cactus : SurvivalTicked {
+    using SurvivalTicked::SurvivalTicked;
+    bool can_survive(Level& L, Pos pos) override {
+        for (Dir d : HORIZONTAL) if (L.pflags(L.get(pos.rel(d))) & (PF_SOLID | PF_LAVA)) return false;
+        int below = L.get(pos.rel(DOWN));
+        return (L.is_block(below, self) || (L.pflags(below) & PF_SAND)) && !(L.pflags(L.get(pos.rel(UP))) & PF_LIQUID);
+    }
+};
+
+// SugarCaneBlock.canSurvive
+struct SugarCane : SurvivalTicked {
+    using SurvivalTicked::SurvivalTicked;
+    bool can_survive(Level& L, Pos pos) override {
+        Pos bp = pos.rel(DOWN);
+        int below = L.get(bp);
+        if (L.is_block(below, self)) return true;
+        if (L.pflags(below) & (PF_DIRT | PF_SAND))
+            for (Dir d : HORIZONTAL) if (L.pflags(L.get(bp.rel(d))) & (PF_WATER | PF_FROSTED_ICE)) return true;
+        return false;
+    }
+};
+
+// BambooStalkBlock.updateShape
+struct Bamboo : SurvivalTicked {
+    using SurvivalTicked::SurvivalTicked;
+    bool can_survive(Level& L, Pos pos) override { return L.pflags(L.get(pos.rel(DOWN))) & PF_BAMBOO_SOIL; }
+    int update_shape(Level& L, int st, Dir d, int ns, Pos pos, Pos) override {
+        if (!can_survive(L, pos)) L.schedule_tick(pos, self, 1);
+        if (d == UP && L.is_block(ns, self) && L.table.prop_int(ns, "age") > L.table.prop_int(st, "age"))
+            L.set_block(pos, L.table.with(st, "age", "1"), UPDATE_CLIENTS);
+        return st;
+    }
+};
+
+// BambooSaplingBlock.updateShape
+struct BambooSapling : Behavior {
+    bool can_survive(Level& L, Pos pos) { return L.pflags(L.get(pos.rel(DOWN))) & PF_BAMBOO_SOIL; }
+    int update_shape(Level& L, int st, Dir d, int ns, Pos pos, Pos) override {
+        if (!can_survive(L, pos)) return 0;
+        if (d == UP && L.is_block(ns, L.B_BAMBOO)) L.set_block(pos, L.def(L.B_BAMBOO), UPDATE_CLIENTS);
+        return st;
+    }
+};
+
 struct WallAttached : Behavior {
     int update_shape(Level& L, int st, Dir d, int ns, Pos, Pos) override {
         Dir f = facing(L, st);
@@ -1665,6 +1728,7 @@ inline void build_registry(Level& L) {
     L.B_MOVING_PISTON = idx("moving_piston"); L.B_PISTON_HEAD = idx("piston_head"); L.B_PISTON = idx("piston");
     L.B_STICKY_PISTON = idx("sticky_piston"); L.B_TRIPWIRE = idx("tripwire"); L.B_HOOK = idx("tripwire_hook");
     L.B_TNT = idx("tnt"); L.B_SLIME = idx("slime_block"); L.B_HONEY = idx("honey_block");
+    L.B_CAVE_AIR = idx("cave_air"); L.B_VOID_AIR = idx("void_air"); L.B_BAMBOO = idx("bamboo");
 
     L.behaviors.assign(T.blocks.size(), &L.default_behavior);
     auto add = [&](int index, Behavior* b) {
@@ -1691,6 +1755,10 @@ inline void build_registry(Level& L) {
     add(L.B_STICKY_PISTON, new PistonBase(L.B_STICKY_PISTON, true));
     add(L.B_PISTON_HEAD, new PistonHead(L.B_PISTON_HEAD));
     add(L.B_MOVING_PISTON, new MovingPistonBlock(L.B_MOVING_PISTON));
+    add(idx("cactus"), new Cactus(idx("cactus")));
+    add(idx("sugar_cane"), new SugarCane(idx("sugar_cane")));
+    add(L.B_BAMBOO, new Bamboo(L.B_BAMBOO));
+    add(idx("bamboo_sapling"), new BambooSapling());
 
     for (int i = 0; i < (int)T.blocks.size(); i++) {
         if (L.behaviors[i] != &L.default_behavior) continue;
@@ -1731,7 +1799,7 @@ inline void build_registry(Level& L) {
         else if (s == "cake") add(i, new LeveledAnalog("bites", 1));
         else if (s == "respawn_anchor") add(i, new LeveledAnalog("charges", 2));
         else if (s == "torch" || s == "soul_torch" || ends_with(s, "_carpet") || ends_with(s, "_sapling") ||
-                 s == "short_grass" || s == "fern" || s == "dandelion" || s == "poppy" || s == "sugar_cane" ||
+                 s == "short_grass" || s == "fern" || s == "dandelion" || s == "poppy" ||
                  s == "wheat" || s == "carrots" || s == "potatoes")
             add(i, new NeedsSupportBelow());
         else if (s == "wall_torch" || s == "soul_wall_torch" || s == "ladder" || ends_with(s, "_wall_sign"))

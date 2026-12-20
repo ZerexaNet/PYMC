@@ -13,14 +13,17 @@ Follows 1.21.1 ServerChunkCache.tickChunks / ServerLevel.tickChunk:
 
 The randomTick of each block follows its 1.21.1 class (CropBlock, BeetrootBlock,
 TorchflowerCropBlock, FarmBlock, StemBlock, CocoaBlock, NetherWartBlock,
-SweetBerryBushBlock, RedStoneOreBlock). Growth is written with setBlock flag 2,
+SweetBerryBushBlock, RedStoneOreBlock, CactusBlock, SugarCaneBlock,
+BambooStalkBlock, BambooSaplingBlock). Growth is written with setBlock flag 2,
 like vanilla: the client and neighbour shape updates (observers) see it, but no
-neighbour block updates are sent. Fruits, farmland turning to dirt and redstone
-ore use flag 3.
+neighbour block updates are sent. Cactus and sugar cane age with flag 4 (shape
+updates only). Fruits, new stalks, farmland turning to dirt and redstone ore use
+flag 3. Whether sugar cane, cactus and bamboo survive is the redstone engines'
+job (world/rs/blocks.py SurvivalTicked: updateShape, then a scheduled tick).
 
 Not covered here: fluid random ticks (lava starting fires), ice and snow,
-weather (lightning is elsewhere), and the blocks of batch 2a-2 (sugar cane,
-cactus, kelp, vines, bamboo).
+weather (lightning is elsewhere), kelp and the vines (batch 2a-3) and chorus
+flowers (batch 3, with the End).
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ MIN_Y = -64
 PLAYER_RANGE_SQ = 16384.0   # ChunkMap.playerIsCloseEnoughForSpawning
 UPDATE_ALL = 3
 UPDATE_CLIENTS = 2
+UPDATE_INVISIBLE = 4
 
 _rng = random.Random()
 
@@ -224,6 +228,79 @@ def _sweet_berry_tick(level: _Level, state, x, y, z, rng) -> None:
         level.set(x, y, z, _with(state, age=str(age + 1)), UPDATE_CLIENTS)
 
 
+# ---------------------------------------------------------------- tall plants (2a-2)
+
+BAMBOO = "minecraft:bamboo"
+
+
+def _is_empty(level: _Level, x, y, z) -> bool:
+    from .rs.blocks import is_empty_block
+    return is_empty_block(level.get(x, y, z))
+
+
+def _column_tick(level: _Level, state, x, y, z, rng) -> None:
+    """CactusBlock / SugarCaneBlock.randomTick: a column shorter than 3 ages; at age 15
+    it grows a block on top (flag 3) and the age goes back to 0. The age is written with
+    flag 4: no client update and no block updates, only shape updates (observers)."""
+    if not _is_empty(level, x, y + 1, z):
+        return
+    name, props = _name_props(state)
+    height = 1
+    while level.name(x, y - height, z) == name:
+        height += 1
+    if height >= 3:
+        return
+    age = int(props.get("age", "0"))
+    if age == 15:
+        level.set(x, y + 1, z, _default(name), UPDATE_ALL)
+        level.set(x, y, z, _with(state, age="0"), UPDATE_INVISIBLE)
+        # CactusBlock then calls level.neighborChanged on the new block; cactus has no
+        # neighborChanged, so that does nothing
+    else:
+        level.set(x, y, z, _with(state, age=str(age + 1)), UPDATE_INVISIBLE)
+
+
+def _bamboo_height_below(level: _Level, x, y, z) -> int:
+    """BambooStalkBlock.getHeightBelowUpToMax."""
+    height = 0
+    while height < 16 and level.name(x, y - height - 1, z) == BAMBOO:
+        height += 1
+    return height
+
+
+def grow_bamboo(level: _Level, state, x, y, z, rng, height: int) -> None:
+    """BambooStalkBlock.growBamboo: a stalk on top; leaves move up the top three stalks."""
+    below, below2 = level.get(x, y - 1, z), level.get(x, y - 2, z)
+    below_name, below_props = _name_props(below)
+    leaves = "none"
+    if height >= 1:
+        if below_name != BAMBOO or below_props.get("leaves") == "none":
+            leaves = "small"
+        else:
+            leaves = "large"
+            if _name_props(below2)[0] == BAMBOO:
+                level.set(x, y - 1, z, _with(below, leaves="small"), UPDATE_ALL)
+                level.set(x, y - 2, z, _with(below2, leaves="none"), UPDATE_ALL)
+    age = "1" if _name_props(state)[1].get("age") == "1" or _name_props(below2)[0] == BAMBOO else "0"
+    stage = "1" if (height >= 11 and rng.random() < 0.25) or height == 15 else "0"
+    level.set(x, y + 1, z, _with(_default(BAMBOO), age=age, leaves=leaves, stage=stage), UPDATE_ALL)
+
+
+def _bamboo_tick(level: _Level, state, x, y, z, rng) -> None:
+    """BambooStalkBlock.randomTick (stage 0 only): 1 in 3, air above with light >= 9, under 16 tall."""
+    if rng.randrange(3) == 0 and _is_empty(level, x, y + 1, z) and level.raw_brightness(x, y + 1, z) >= 9:
+        height = _bamboo_height_below(level, x, y, z) + 1
+        if height < 16:
+            grow_bamboo(level, state, x, y, z, rng, height)
+
+
+def _bamboo_sapling_tick(level: _Level, state, x, y, z, rng) -> None:
+    """BambooSaplingBlock.randomTick: a small-leaved stalk on top (the sapling's updateShape
+    then turns it into bamboo)."""
+    if rng.randrange(3) == 0 and _is_empty(level, x, y + 1, z) and level.raw_brightness(x, y + 1, z) >= 9:
+        level.set(x, y + 1, z, _with(_default(BAMBOO), leaves="small"), UPDATE_ALL)
+
+
 # ---------------------------------------------------------------- farmland
 
 def _near_water(level: _Level, x, y, z) -> bool:
@@ -319,6 +396,8 @@ _TICKERS = {
     "minecraft:cocoa": _cocoa_tick, "minecraft:nether_wart": _nether_wart_tick,
     "minecraft:sweet_berry_bush": _sweet_berry_tick,
     "minecraft:redstone_ore": _redstone_ore_tick, "minecraft:deepslate_redstone_ore": _redstone_ore_tick,
+    "minecraft:cactus": _column_tick, "minecraft:sugar_cane": _column_tick,
+    BAMBOO: _bamboo_tick, "minecraft:bamboo_sapling": _bamboo_sapling_tick,
     **{name: _crop_tick for name in _CROPS},
 }
 
@@ -340,6 +419,8 @@ def ticking_states() -> dict[int, object]:
         if name in ("minecraft:nether_wart", "minecraft:sweet_berry_bush") and props.get("age") == "3":
             continue
         if name in REDSTONE_ORES and props.get("lit") != "true":
+            continue
+        if name == BAMBOO and props.get("stage") != "0":
             continue
         out[state] = tick
     return out

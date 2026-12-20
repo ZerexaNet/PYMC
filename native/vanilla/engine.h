@@ -173,6 +173,7 @@ public:
     // by state, from world/data/face_sturdy.json via vrs_set_shape_tables (world/rs/blocks.py _shape_masks):
     std::vector<uint8_t> face_mask;   // bit d: face d is full (isFaceSturdy)
     std::vector<uint8_t> wall_cover;  // bit i: WallBlock test shape i (post, north, south, west, east) inside the bottom face
+    std::vector<uint8_t> plant_flags; // PF_* bits per state (world/rs/blocks.py plant_flags)
 
     LoadChunkFn load_chunk = nullptr;
     ContainerSignalFn container_signal = nullptr;
@@ -258,7 +259,8 @@ public:
 
     // block indices used by the engine
     int B_AIR = 0, B_WIRE, B_REPEATER, B_COMPARATOR, B_OBSERVER, B_REDSTONE_BLOCK, B_HOPPER, B_MOVING_PISTON,
-        B_PISTON_HEAD, B_PISTON, B_STICKY_PISTON, B_TRIPWIRE, B_HOOK, B_TNT, B_SLIME, B_HONEY;
+        B_PISTON_HEAD, B_PISTON, B_STICKY_PISTON, B_TRIPWIRE, B_HOOK, B_TNT, B_SLIME, B_HONEY,
+        B_CAVE_AIR, B_VOID_AIR, B_BAMBOO;
 
     // ---- storage
     static int64_t ckey(int cx, int cz) { return ((int64_t)cx << 32) ^ (uint32_t)cz; }
@@ -318,6 +320,12 @@ public:
     const std::string& name(int state) const { return table.info(state).name; }
     const std::string& short_name(int state) const { return table.info(state).short_name; }
     int def(int block_index) const { return table.blocks[block_index].default_state; }
+
+    int pflags(int state) const { return state >= 0 && state < (int)plant_flags.size() ? plant_flags[state] : 0; }
+    bool is_empty_block(int state) const {
+        int b = table.block_index(state);
+        return b == B_AIR || b == B_CAVE_AIR || b == B_VOID_AIR;
+    }
 
     bool face_sturdy(int state, Dir face) const {
         if (state <= 0) return false;
