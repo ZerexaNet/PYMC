@@ -96,7 +96,7 @@ _PROBE_PROPS = {"sweet_berry_bush": {"age": "3"}, "cave_vines": {"berries": "tru
                 "beehive": {"honey_level": "5"}, "water_cauldron": {"level": "3"},
                 "powder_snow_cauldron": {"level": "3"}}
 # (face, cursor) for blocks that only react to some sides (BellBlock.isProperHit)
-_PROBE_HIT = {"bell": (2, (0.5, 0.5, 0.0))}
+_PROBE_HIT = {"bell": (2, (0.5, 0.5, 0.0)), "chiseled_bookshelf": (2, (0.5, 0.5, 0.0))}
 _OPERATOR_ONLY = ("command_block", "structure_block", "jigsaw")
 
 # support blocks for plants (vanilla mayPlaceOn)
@@ -649,12 +649,20 @@ class Auditor:
                          gamemode="creative" if short.endswith(_OPERATOR_ONLY) else "survival")
         del self.capture.messages[:]
         face, cursor = _PROBE_HIT.get(short, (1, (0.5, 1.0, 0.5)))
+
+        def held_item():
+            stack = conn.inventory_obj.get_slot(0)
+            return None if stack is None else (stack.item_id, stack.count, repr(stack.nbt))
+
+        held_before = held_item()
         self.run(hb._use_item_on(conn, server, 0, 0, 64, 0, face, cursor))
         evidence = []
         if conn.sent:
             evidence.append("packets")
         if server.block_actions:
             evidence.append("block_event")
+        if held_item() != held_before:
+            evidence.append("held_item_changed")
         if self.get(server, 0, 64, 0) != state:
             evidence.append("state_changed")
         if entities:

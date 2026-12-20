@@ -302,6 +302,8 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
                     entity.vy = 0.12
                     entity.vz = ((z * 438289 + x * 193496) % 100 - 50) / 2500.0
                     await broadcast_entity_spawn(server, entity)
+        from world.block_entity_behaviors import on_block_entity_removed
+        await on_block_entity_removed(server, block_name, (x, y, z), container)
         container_manager.remove_container(x, y, z)
 
     # Remove the block from the world
@@ -439,6 +441,19 @@ async def _acknowledge_block_change(conn: Connection, sequence: int):
     pid = get_clientbound_packet(conn.protocol_version, "acknowledge_player_digging")
     if pid is not None:
         await conn.send_packet(pid, write_varint(sequence))
+
+
+async def _broadcast_world_event(server, event: int, x: int, y: int, z: int, data: int = 0):
+    """World Event (Level.levelEvent with no source player): every player that has the chunk."""
+    from protocol.packet_map import get_clientbound_packet
+    from protocol.data_types import write_int, write_boolean
+    payload = write_int(event) + write_position(x, y, z) + write_int(int(data)) + write_boolean(False)
+    for other in server.get_online_players():
+        if other.protocol_version != 767 or (x >> 4, z >> 4) not in other.loaded_chunks:
+            continue
+        pid = get_clientbound_packet(other.protocol_version, "world_event")
+        if pid is not None:
+            await other.send_packet(pid, payload)
 
 
 async def _broadcast_block_break_effect(server, breaker: Connection,
@@ -766,6 +781,12 @@ async def _use_item_on(conn: Connection, server, hand: int,
             from world.inventory import container_contents
             for index, stack in enumerate(container_contents(held)[:len(box.items)]):
                 box.items[index] = stack       # BlockItem.updateCustomBlockEntityTag: the item's contents
+
+    # Block entities kept outside the menus (signs, pots, bookshelves, jukeboxes)
+    from world.block_entities import block_entity_type
+    if block_entity_type(placed_name) is not None:
+        from world.block_entity_behaviors import on_block_entity_placed
+        await on_block_entity_placed(conn, server, placed_name, (place_x, place_y, place_z))
 
     # Consume the item from inventory
     _consume_placement_item(conn, item_name)
