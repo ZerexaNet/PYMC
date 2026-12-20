@@ -1863,6 +1863,152 @@ class NeedsSupportBelow(Block):
         return state
 
 
+# --------------------------------------------------------------------------
+# plants that break on a scheduled tick (batch 2a-2): sugar cane, cactus, bamboo
+# --------------------------------------------------------------------------
+
+PF_SOLID = 1            # BlockState.isSolid (legacy solid flag, world/data/legacy_solid.json)
+PF_LIQUID = 2           # BlockState.liquid(): water, lava, bubble column
+PF_WATER = 4            # FluidTags.WATER at the block (water, always-water plants, waterlogged)
+PF_LAVA = 8             # FluidTags.LAVA
+PF_DIRT = 16            # BlockTags.DIRT
+PF_SAND = 32            # BlockTags.SAND
+PF_BAMBOO_SOIL = 64     # BlockTags.BAMBOO_PLANTABLE_ON
+PF_FROSTED_ICE = 128
+
+_ALWAYS_WATER = {"water", "bubble_column", "kelp", "kelp_plant", "seagrass", "tall_seagrass"}
+
+
+@lru_cache(maxsize=1)
+def plant_flags() -> bytes:
+    """Per state, the PF_* bits the plant blocks read. The native engine gets the same table."""
+    from pathlib import Path
+    from ..chunk_io import _find_blocks_json
+    from ..random_ticks import block_tag
+    solid = json.loads((Path(__file__).resolve().parent.parent / "data" / "legacy_solid.json")
+                       .read_text(encoding="utf-8"))["blocks"]
+    with open(_find_blocks_json(), "r", encoding="utf-8") as f:
+        blocks = json.load(f)
+    tags = ((PF_DIRT, block_tag("minecraft:dirt")), (PF_SAND, block_tag("minecraft:sand")),
+            (PF_BAMBOO_SOIL, block_tag("minecraft:bamboo_plantable_on")))
+    out = bytearray(max(b["maxStateId"] for b in blocks) + 1)
+    for block in blocks:
+        short = block["name"]
+        name = "minecraft:" + short
+        base = sum(bit for bit, names in tags if name in names)
+        if short in ("water", "lava", "bubble_column"):
+            base |= PF_LIQUID
+        if short in _ALWAYS_WATER:
+            base |= PF_WATER
+        if short == "lava":
+            base |= PF_LAVA
+        if short == "frosted_ice":
+            base |= PF_FROSTED_ICE
+        flags = solid[short]
+        for k, state in enumerate(range(block["minStateId"], block["maxStateId"] + 1)):
+            bits = base | (PF_SOLID if (flags[k] if isinstance(flags, list) else flags) else 0)
+            if prop(state, "waterlogged") == "true":
+                bits |= PF_WATER
+            out[state] = bits
+    return bytes(out)
+
+
+def _flags(state: int) -> int:
+    table = plant_flags()
+    return table[state] if 0 <= state < len(table) else 0
+
+
+def is_empty_block(state: int) -> bool:
+    """LevelReader.isEmptyBlock: air, cave air, void air."""
+    return name_of(state) in ("minecraft:air", "minecraft:cave_air", "minecraft:void_air")
+
+
+class SurvivalTicked(Block):
+    """updateShape schedules a tick when the block can no longer survive; the tick
+    breaks it with drops (CactusBlock, SugarCaneBlock, BambooStalkBlock)."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def update_shape(self, level, state, direction, neighbor_state, pos, neighbor_pos):
+        if not self.can_survive(level, state, pos):
+            level.schedule_tick(pos, self.name, 1)
+        return state
+
+    def tick(self, level, state, pos):
+        if not self.can_survive(level, state, pos):
+            level.destroy_block(pos, True)
+
+
+class Cactus(SurvivalTicked):
+    """CactusBlock.canSurvive: nothing solid or lava beside it, cactus or sand below, no liquid above."""
+
+    def __init__(self):
+        super().__init__("minecraft:cactus")
+
+    def can_survive(self, level, state, pos):
+        for direction in HORIZONTAL:
+            if _flags(level.get(rel(pos, direction))) & (PF_SOLID | PF_LAVA):
+                return False
+        below = level.get(rel(pos, "down"))
+        return (name_of(below) == self.name or bool(_flags(below) & PF_SAND)) \
+            and not _flags(level.get(rel(pos, "up"))) & PF_LIQUID
+
+
+class SugarCane(SurvivalTicked):
+    """SugarCaneBlock.canSurvive: sugar cane below, or dirt / sand next to water or frosted ice."""
+
+    def __init__(self):
+        super().__init__("minecraft:sugar_cane")
+
+    def can_survive(self, level, state, pos):
+        below_pos = rel(pos, "down")
+        below = level.get(below_pos)
+        if name_of(below) == self.name:
+            return True
+        if _flags(below) & (PF_DIRT | PF_SAND):
+            for direction in HORIZONTAL:
+                if _flags(level.get(rel(below_pos, direction))) & (PF_WATER | PF_FROSTED_ICE):
+                    return True
+        return False
+
+
+class Bamboo(SurvivalTicked):
+    """BambooStalkBlock: needs bamboo_plantable_on below; a taller-aged stalk above
+    raises this one's age (written with flag 2)."""
+
+    def __init__(self):
+        super().__init__("minecraft:bamboo")
+
+    def can_survive(self, level, state, pos):
+        return bool(_flags(level.get(rel(pos, "down"))) & PF_BAMBOO_SOIL)
+
+    def update_shape(self, level, state, direction, neighbor_state, pos, neighbor_pos):
+        if not self.can_survive(level, state, pos):
+            level.schedule_tick(pos, self.name, 1)
+        if direction == "up" and name_of(neighbor_state) == self.name \
+                and int(prop(neighbor_state, "age", 0)) > int(prop(state, "age", 0)):
+            level.set_block(pos, with_props(state, age="1"), UPDATE_CLIENTS)    # state.cycle(AGE), age 0 -> 1
+        return state
+
+
+class BambooSapling(Block):
+    """BambooSaplingBlock.updateShape: gone (with drops) without bamboo_plantable_on below;
+    bamboo grown above turns it into a bamboo stalk (flag 2)."""
+
+    name = "minecraft:bamboo_sapling"
+
+    def can_survive(self, level, state, pos):
+        return bool(_flags(level.get(rel(pos, "down"))) & PF_BAMBOO_SOIL)
+
+    def update_shape(self, level, state, direction, neighbor_state, pos, neighbor_pos):
+        if not self.can_survive(level, state, pos):
+            return AIR
+        if direction == "up" and name_of(neighbor_state) == "minecraft:bamboo":
+            level.set_block(pos, default_state("minecraft:bamboo"), UPDATE_CLIENTS)
+        return state
+
+
 class WallAttached(Block):
     def __init__(self, name: str):
         self.name = name
@@ -1896,7 +2042,7 @@ def build_registry() -> dict:
               Lever(), RedstoneBlock(), Target(), RedstoneLamp(), Tnt(), NoteBlock(), Hopper(),
               TripwireHook(), Tripwire(),
               PistonBase("minecraft:piston", False), PistonBase("minecraft:sticky_piston", True),
-              PistonHead(), MovingPistonBlock()):
+              PistonHead(), MovingPistonBlock(), Cactus(), SugarCane(), Bamboo(), BambooSapling()):
         add(b)
     for name in STATE_ID_TO_BLOCK_NAMES():
         short = name.split(":")[1]
@@ -1955,7 +2101,7 @@ def build_registry() -> dict:
             add(LeveledAnalog(name, "charges", lambda c: int(c / 4 * 15)))
         elif short in ("torch", "soul_torch", "redstone_wire_dummy") or short.endswith("_carpet") \
                 or short.endswith("_sapling") or short in (
-                    "short_grass", "fern", "dandelion", "poppy", "sugar_cane", "wheat", "carrots", "potatoes"):
+                    "short_grass", "fern", "dandelion", "poppy", "wheat", "carrots", "potatoes"):
             add(NeedsSupportBelow(name))
         elif short in ("wall_torch", "soul_wall_torch", "ladder") or short.endswith("_wall_sign"):
             add(WallAttached(name))

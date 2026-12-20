@@ -28,7 +28,7 @@ from .core import name_of
 
 logger = logging.getLogger("PyMC.红石")
 
-ABI_VERSION = 9
+ABI_VERSION = 10
 
 LOAD_CHUNK = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_uint16))
 CONTAINER_SIGNAL = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
@@ -90,6 +90,7 @@ def _declare(lib):
     i, i32p, d = ctypes.c_int, ctypes.POINTER(ctypes.c_int32), ctypes.c_double
     lib.vrs_init.argtypes = [ctypes.c_char_p]
     lib.vrs_set_shape_tables.argtypes = [ctypes.c_char_p, ctypes.c_char_p, i]
+    lib.vrs_set_plant_flags.argtypes = [ctypes.c_char_p, i]
     lib.vrs_set_callbacks.argtypes = [LOAD_CHUNK, CONTAINER_SIGNAL, ENTITY_COUNT]
     lib.vrs_set_chunk_limit.argtypes = [i]
     lib.vrs_set_hopper_callbacks.argtypes = [INV_GET, CAN_PLACE, TAKE, GIVE, PICKUP, COMPOST, i]
@@ -151,6 +152,9 @@ def load_library():
         from .blocks import face_masks, wall_cover_masks
         faces, cover = face_masks(), wall_cover_masks()
         lib.vrs_set_shape_tables(faces, cover, len(faces))
+        from .blocks import plant_flags
+        flags = plant_flags()
+        lib.vrs_set_plant_flags(flags, len(flags))
         _lib = lib
         logger.info("Native redstone/hopper/explosion engine loaded")
         return _lib

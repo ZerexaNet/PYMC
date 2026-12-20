@@ -1,4 +1,4 @@
-"""Random ticks: scheduling, crops, farmland, stems, redstone ore (batch 2a)."""
+"""Random ticks: scheduling, crops, farmland, stems, redstone ore (batch 2a); sugar cane, cactus, bamboo (2a-2)."""
 
 import asyncio
 import sys
@@ -300,6 +300,167 @@ class PythonObserverTests(_ObserverMixin, _Base):
 
 
 class NativeObserverTests(_ObserverMixin, _Base):
+    native = True
+
+
+class PlantGrowthTests(_Base):
+    def test_cactus_ages_then_grows_up_to_three(self):
+        self.put((0, 63, 0), "sand")
+        self.put((0, 64, 0), "cactus", age="14")
+        self.tick((0, 64, 0))
+        self.assertEqual(self.props((0, 64, 0))[1]["age"], "15")
+        self.tick((0, 64, 0))
+        self.assertEqual(self.props((0, 65, 0)), ("minecraft:cactus", {"age": "0"}))
+        self.assertEqual(self.props((0, 64, 0))[1]["age"], "0")
+        self.put((0, 65, 0), "cactus", age="15")
+        self.tick((0, 65, 0))
+        self.assertEqual(self.props((0, 66, 0))[0], "minecraft:cactus")
+        self.put((0, 66, 0), "cactus", age="15")      # three tall: no more growth, no ageing
+        self.tick((0, 66, 0))
+        self.assertEqual(self.props((0, 67, 0))[0], "minecraft:air")
+        self.assertEqual(self.props((0, 66, 0))[1]["age"], "15")
+
+    def test_sugar_cane_needs_air_above(self):
+        self.put((0, 63, 0), "sand")
+        self.put((1, 63, 0), "water", level="0")
+        self.put((0, 64, 0), "sugar_cane", age="15")
+        self.put((0, 65, 0), "stone")
+        self.tick((0, 64, 0))
+        self.assertEqual(self.props((0, 64, 0))[1]["age"], "15")
+        self.put((0, 65, 0), "air")
+        self.tick((0, 64, 0))
+        self.assertEqual(self.props((0, 65, 0)), ("minecraft:sugar_cane", {"age": "0"}))
+
+    def test_column_ageing_is_flag_four(self):
+        calls = []
+        engine = self.server.redstone_engine
+        original = engine.on_block_change
+        engine.on_block_change = lambda *a, **k: (calls.append(k), original(*a, **k))[1]
+        self.put((0, 63, 0), "sand")
+        self.put((0, 64, 0), "cactus", age="3")
+        self.tick((0, 64, 0))
+        self.assertEqual(calls, [{"by_player": False, "flags": 4}])
+        self.assertEqual(self.level.changes, [])     # flag 4: the client is not told
+
+    def test_bamboo_sapling_grows_a_stalk(self):
+        self.put((0, 63, 0), "dirt")
+        self.put((0, 64, 0), "bamboo_sapling")
+        self.tick((0, 64, 0))
+        self.assertEqual(self.props((0, 65, 0)), ("minecraft:bamboo", {"age": "0", "leaves": "small", "stage": "0"}))
+        self.assertEqual(self.props((0, 64, 0)), ("minecraft:bamboo", {"age": "0", "leaves": "none", "stage": "0"}))
+
+    def test_bamboo_needs_light_and_a_one_in_three(self):
+        self.put((0, 63, 0), "dirt")
+        self.put((0, 64, 0), "bamboo", age="0", leaves="none", stage="0")
+        self.tick((0, 64, 0), _Rng(1))
+        self.assertEqual(self.props((0, 65, 0))[0], "minecraft:air")
+        self.assertNotIn(self.a.S("bamboo", age="0", leaves="none", stage="1"), self.rt.ticking_states())
+
+    def test_bamboo_leaves_move_up(self):
+        self.put((0, 63, 0), "dirt")
+        for y, leaves in ((64, "none"), (65, "small"), (66, "large")):
+            self.put((0, y, 0), "bamboo", age="0", leaves=leaves, stage="0")
+        self.tick((0, 66, 0))
+        got = [self.props((0, y, 0))[1] for y in (64, 65, 66, 67)]
+        # growBamboo on the top stalk: one below -> small, two below -> none, itself stays large
+        self.assertEqual([p["leaves"] for p in got], ["none", "small", "large", "large"])
+        self.assertEqual(got[3]["age"], "1")         # bamboo two below: a thick stalk
+
+    def test_bamboo_stage_one_at_fifteen(self):
+        self.put((0, 48, 0), "dirt")
+        for y in range(49, 64):
+            self.put((0, y, 0), "bamboo", age="1", leaves="none", stage="0")
+        self.tick((0, 63, 0))                         # height 15: always the last one
+        self.assertEqual(self.props((0, 64, 0))[1]["stage"], "1")
+
+
+class _SurvivalMixin:
+    """updateShape schedules a tick; the tick breaks the plant with drops (both engines)."""
+
+    def notify(self, pos, old=0):
+        self.server.redstone_engine.on_block_change(*pos, old, self.a.get(self.server, *pos))
+
+    def run_ticks(self, n=3):
+        for _ in range(n):
+            self.server.redstone_engine.tick()
+
+    def drops(self):
+        """Block names of the engine's drop effects (network/server.py turns them into items)."""
+        return [self.a.blocks_of[p["state"]][0] for kind, p in self.server.redstone_engine.drain_pending_effects()
+                if kind == "drop"]
+
+    def test_cactus_breaks_next_to_a_solid_block(self):
+        self.put((0, 63, 0), "sand")
+        self.put((0, 64, 0), "cactus", age="0")
+        self.notify((0, 64, 0))
+        self.run_ticks()
+        self.assertEqual(self.props((0, 64, 0))[0], "minecraft:cactus")
+        self.put((1, 64, 0), "oak_sign", rotation="0", waterlogged="false")   # isSolid, not a full block
+        self.notify((1, 64, 0))
+        self.assertEqual(self.props((0, 64, 0))[0], "minecraft:cactus")       # waits for the tick
+        self.drops()
+        self.run_ticks()
+        self.assertEqual(self.props((0, 64, 0))[0], "minecraft:air")
+        self.assertEqual(self.drops(), ["minecraft:cactus"])
+
+    def test_cactus_keeps_a_ladder_neighbour(self):
+        self.put((0, 63, 0), "sand")
+        self.put((0, 64, 0), "cactus", age="0")
+        self.put((1, 64, 0), "ladder", facing="east", waterlogged="false")    # ladders are not solid
+        self.notify((1, 64, 0))
+        self.run_ticks()
+        self.assertEqual(self.props((0, 64, 0))[0], "minecraft:cactus")
+
+    def test_sugar_cane_breaks_when_the_water_goes(self):
+        self.put((0, 63, 0), "dirt")
+        self.put((1, 63, 0), "water", level="0")
+        self.put((0, 64, 0), "sugar_cane", age="0")
+        self.put((0, 65, 0), "sugar_cane", age="0")
+        old = self.a.get(self.server, 1, 63, 0)
+        self.put((1, 63, 0), "stone")
+        self.notify((1, 63, 0), old)       # the dirt gets the shape update, not the cane: nothing yet
+        self.run_ticks()
+        self.assertEqual(self.props((0, 64, 0))[0], "minecraft:sugar_cane")
+        old = self.a.get(self.server, 0, 63, 0)
+        self.put((0, 63, 0), "sand")       # any change below re-checks: no water, it breaks
+        self.notify((0, 63, 0), old)
+        self.run_ticks(4)
+        self.assertEqual(self.props((0, 64, 0))[0], "minecraft:air")
+        self.assertEqual(self.props((0, 65, 0))[0], "minecraft:air")   # the cane above follows
+        self.assertEqual(self.drops(), ["minecraft:sugar_cane", "minecraft:sugar_cane"])
+
+    def test_sugar_cane_on_waterlogged_neighbour_survives(self):
+        self.put((0, 63, 0), "sand")
+        self.put((1, 63, 0), "oak_slab", type="bottom", waterlogged="true")
+        self.put((0, 64, 0), "sugar_cane", age="0")
+        old = self.a.get(self.server, 0, 63, 0)
+        self.put((0, 63, 0), "red_sand")
+        self.notify((0, 63, 0), old)
+        self.run_ticks()
+        self.assertEqual(self.props((0, 64, 0))[0], "minecraft:sugar_cane")
+
+    def test_bamboo_sapling_pops_without_soil(self):
+        self.put((0, 63, 0), "dirt")
+        self.put((0, 64, 0), "bamboo_sapling")
+        old = self.a.get(self.server, 0, 63, 0)
+        self.put((0, 63, 0), "air")
+        self.notify((0, 63, 0), old)
+        self.assertEqual(self.props((0, 64, 0))[0], "minecraft:air")
+        self.assertEqual(self.drops(), ["minecraft:bamboo_sapling"])
+
+    def test_bamboo_age_follows_a_thicker_stalk_above(self):
+        self.put((0, 63, 0), "dirt")
+        self.put((0, 64, 0), "bamboo", age="0", leaves="none", stage="0")
+        self.put((0, 65, 0), "bamboo", age="1", leaves="small", stage="0")
+        self.notify((0, 65, 0))
+        self.assertEqual(self.props((0, 64, 0))[1]["age"], "1")
+
+
+class PythonSurvivalTests(_SurvivalMixin, _Base):
+    pass
+
+
+class NativeSurvivalTests(_SurvivalMixin, _Base):
     native = True
 
 
