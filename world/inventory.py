@@ -504,6 +504,29 @@ SLOT_COMPONENT_POTION_CONTENTS = 31      # minecraft:potion_contents
 SLOT_COMPONENT_CONTAINER = 52            # minecraft:container (ItemContainerContents: Slot list)
 SLOT_COMPONENT_LODESTONE_TRACKER = 44    # minecraft:lodestone_tracker (optional GlobalPos, tracked)
 SLOT_COMPONENT_TRIM = 35                 # minecraft:trim (ArmorTrim: material holder, pattern holder, bool)
+SLOT_COMPONENT_MAP_ID = 26               # minecraft:map_id (MapId: VarInt)
+SLOT_COMPONENT_MAP_POST_PROCESSING = 28  # minecraft:map_post_processing (VarInt: 0 lock, 1 scale)
+SLOT_COMPONENT_BANNER_PATTERNS = 49      # minecraft:banner_patterns (list of pattern holder + DyeColor id)
+MAP_POST_PROCESSING = ("lock", "scale")
+
+
+def _banner_patterns_payload(layers) -> bytes | None:
+    """BannerPatternLayers.STREAM_CODEC: a list of (banner_pattern reference (id + 1), DyeColor id)."""
+    from protocol.gamedata import registry_index
+    from world.workstations import DYE_COLORS
+    if not isinstance(layers, list) or not layers:
+        return None
+    index = registry_index("minecraft:banner_pattern")
+    out = bytearray()
+    count = 0
+    for layer in layers:
+        pattern = index.get(str(layer.get("pattern"))) if isinstance(layer, dict) else None
+        color = str(layer.get("color", "white")) if isinstance(layer, dict) else ""
+        if pattern is None or color not in DYE_COLORS:
+            continue
+        out.extend(write_varint(pattern + 1) + write_varint(DYE_COLORS.index(color)))
+        count += 1
+    return write_varint(count) + bytes(out) if count else None
 
 
 def _trim_payload(trim) -> bytes | None:
@@ -643,6 +666,19 @@ def encode_slot_entry(item: ItemStack | None) -> bytes:
             components.extend(write_boolean(False))
         components.extend(write_boolean(bool(tracker.get("tracked", True))))
         component_count += 1
+    if nbt.get("map_id") is not None:
+        components.extend(write_varint(SLOT_COMPONENT_MAP_ID))
+        components.extend(write_varint(int(nbt["map_id"])))
+        component_count += 1
+    if nbt.get("map_post_processing") in MAP_POST_PROCESSING:
+        components.extend(write_varint(SLOT_COMPONENT_MAP_POST_PROCESSING))
+        components.extend(write_varint(MAP_POST_PROCESSING.index(nbt["map_post_processing"])))
+        component_count += 1
+    banner_data = _banner_patterns_payload(nbt.get("banner_patterns"))
+    if banner_data is not None:
+        components.extend(write_varint(SLOT_COMPONENT_BANNER_PATTERNS))
+        components.extend(banner_data)
+        component_count += 1
     trim_data = _trim_payload(nbt.get("trim"))
     if trim_data is not None:
         components.extend(write_varint(SLOT_COMPONENT_TRIM))
@@ -733,6 +769,33 @@ def decode_slot_entry(data: bytes, offset: int = 0) -> tuple[ItemStack | None, i
                 tracker["pos"] = list(target)
             tracker["tracked"], offset = read_boolean(data, offset)
             nbt["lodestone_tracker"] = tracker
+        elif component_type == SLOT_COMPONENT_MAP_ID:
+            nbt["map_id"], offset = read_varint(data, offset)
+        elif component_type == SLOT_COMPONENT_MAP_POST_PROCESSING:
+            mode, offset = read_varint(data, offset)
+            if 0 <= mode < len(MAP_POST_PROCESSING):
+                nbt["map_post_processing"] = MAP_POST_PROCESSING[mode]
+        elif component_type == SLOT_COMPONENT_BANNER_PATTERNS:
+            from protocol.gamedata import synced_registries
+            from world.workstations import DYE_COLORS
+            patterns = synced_registries()["minecraft:banner_pattern"]
+            size, offset = read_varint(data, offset)
+            layers = []
+            inline = False
+            for _ in range(size):
+                ref, offset = read_varint(data, offset)
+                if not ref:
+                    inline = True               # an inline (direct) banner pattern: not parsed
+                    break
+                color, offset = read_varint(data, offset)
+                if ref - 1 < len(patterns) and 0 <= color < len(DYE_COLORS):
+                    layers.append({"pattern": patterns[ref - 1][0], "color": DYE_COLORS[color]})
+            if inline:
+                offset = len(data)
+                removed_count = 0
+                break
+            if layers:
+                nbt["banner_patterns"] = layers
         elif component_type == SLOT_COMPONENT_TRIM:
             from protocol.data_types import read_boolean
             from protocol.gamedata import synced_registries
