@@ -8,9 +8,16 @@ recipes and item tags, one JSON file each).
 
     python3 tools/gen_recipe_data.py [cache_dir]
 
-Output format:
-    {"shaped":    [{"id", "pattern": [...], "key": {char: [items]}, "result": [item, count]}],
-     "shapeless": [{"id", "ingredients": [[items], ...], "result": [item, count]}]}
+Output format (every ingredient is a list of concrete items):
+    {"shaped":       [{"id", "group", "category", "show_notification",
+                       "pattern": [...], "key": {char: [items]}, "result": [item, count]}],
+     "shapeless":    [{"id", "group", "category", "ingredients": [[items], ...], "result": [item, count]}],
+     "cooking":      [{"id", "type", "group", "category", "ingredient", "result",
+                       "experience", "cookingtime"}],      # smelting, blasting, smoking, campfire_cooking
+     "stonecutting": [{"id", "group", "ingredient", "result"}],
+     "smithing_transform": [{"id", "template", "base", "addition", "result"}],
+     "smithing_trim":      [{"id", "template", "base", "addition"}],
+     "special":      [{"id", "type", "category"}]}        # crafting_special_* and crafting_decorated_pot
 """
 
 from __future__ import annotations
@@ -83,29 +90,57 @@ def result_of(recipe: dict):
     return [ns(result.get("id") or result.get("item")), int(result.get("count", 1))]
 
 
+# AbstractCookingRecipe.Serializer defaults (RecipeSerializer registrations in 1.21.1)
+COOKING_TIMES = {"smelting": 200, "blasting": 100, "smoking": 100, "campfire_cooking": 100}
+
+
 def main():
     cache = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build" / "recipe-cache"
     recipes = fetch(cache, "recipes")
     tags = Tags(fetch(cache, "tags"))
-    shaped, shapeless = [], []
+    shaped, shapeless, cooking, stonecutting, transform, trim, special = [], [], [], [], [], [], []
     for rid, recipe in sorted(recipes.items()):
-        kind = recipe.get("type", "")
-        if kind == "minecraft:crafting_shaped":
+        kind = recipe.get("type", "").removeprefix("minecraft:")
+        base = {"id": ns(rid)}
+        if kind == "crafting_shaped":
             key = {ch: ingredient(v, tags) for ch, v in recipe["key"].items()}
             if any(not items for items in key.values()):
                 continue
-            shaped.append({"id": ns(rid), "pattern": recipe["pattern"], "key": key,
-                           "result": result_of(recipe)})
-        elif kind == "minecraft:crafting_shapeless":
+            shaped.append({**base, "group": recipe.get("group", ""), "category": recipe.get("category", "misc"),
+                           "show_notification": recipe.get("show_notification", True),
+                           "pattern": recipe["pattern"], "key": key, "result": result_of(recipe)})
+        elif kind == "crafting_shapeless":
             ingredients = [ingredient(v, tags) for v in recipe["ingredients"]]
             if not ingredients or any(not items for items in ingredients):
                 continue
-            shapeless.append({"id": ns(rid), "ingredients": ingredients, "result": result_of(recipe)})
-    out = {"version": "1.21.1", "shaped": shaped, "shapeless": shapeless}
+            shapeless.append({**base, "group": recipe.get("group", ""), "category": recipe.get("category", "misc"),
+                              "ingredients": ingredients, "result": result_of(recipe)})
+        elif kind in COOKING_TIMES:
+            cooking.append({**base, "type": kind, "group": recipe.get("group", ""),
+                            "category": recipe.get("category", "misc"),
+                            "ingredient": ingredient(recipe["ingredient"], tags), "result": result_of(recipe),
+                            "experience": float(recipe.get("experience", 0.0)),
+                            "cookingtime": int(recipe.get("cookingtime", COOKING_TIMES[kind]))})
+        elif kind == "stonecutting":
+            stonecutting.append({**base, "group": recipe.get("group", ""),
+                                 "ingredient": ingredient(recipe["ingredient"], tags), "result": result_of(recipe)})
+        elif kind == "smithing_transform":
+            transform.append({**base, **{part: ingredient(recipe[part], tags)
+                                         for part in ("template", "base", "addition")},
+                              "result": result_of(recipe)})
+        elif kind == "smithing_trim":
+            trim.append({**base, **{part: ingredient(recipe[part], tags) for part in ("template", "base", "addition")}})
+        elif kind.startswith("crafting_special_") or kind == "crafting_decorated_pot":
+            special.append({**base, "type": kind, "category": recipe.get("category", "misc")})
+        else:
+            raise SystemExit(f"unknown recipe type {kind} ({rid})")
+    out = {"version": "1.21.1", "shaped": shaped, "shapeless": shapeless, "cooking": cooking,
+           "stonecutting": stonecutting, "smithing_transform": transform, "smithing_trim": trim,
+           "special": special}
     target = ROOT / "world" / "data" / "recipes.json"
     target.write_text(json.dumps(out, separators=(",", ":")), encoding="utf-8")
     print(f"wrote {target} ({target.stat().st_size // 1024} KiB): "
-          f"{len(shaped)} shaped, {len(shapeless)} shapeless recipes")
+          + ", ".join(f"{len(v)} {k}" for k, v in out.items() if isinstance(v, list)))
 
 
 if __name__ == "__main__":

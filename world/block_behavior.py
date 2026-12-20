@@ -883,7 +883,7 @@ class ContainerManager:
 
     def tick_furnaces(self, server):
         """Tick all active furnaces (process smelting)."""
-        from .crafting import crafting_system, FUEL_VALUES
+        from .crafting import FUEL_VALUES
 
         for (x, y, z), container in self.containers.items():
             if container.type not in ("furnace", "blast_furnace", "smoker"):
@@ -899,7 +899,7 @@ class ContainerManager:
             smelt_result = None
 
             if input_item is not None and not input_item.is_empty:
-                smelt_result = crafting_system.check_smelting(input_item.item_id)
+                smelt_result = furnace_recipe(container.type, input_item.item_id)
                 if smelt_result is not None:
                     result_item = smelt_result[0]
                     # Check if output slot can accept the result
@@ -922,20 +922,11 @@ class ContainerManager:
             if can_smelt and container.burn_time > 0:
                 container.burn_time -= 1
 
-                # Speed multiplier for blast furnace / smoker
-                speed = 1
-                if container.type == "blast_furnace":
-                    speed = 2
-                elif container.type == "smoker":
-                    speed = 2
-
-                container.cook_time += speed
+                # blast furnaces and smokers are faster through their own recipes' cooking times
+                container.cook_time += 1
 
                 if container.cook_time_total == 0 and smelt_result:
-                    cook_time = smelt_result[2]
-                    if container.type in ("blast_furnace", "smoker"):
-                        cook_time = cook_time // 2
-                    container.cook_time_total = cook_time
+                    container.cook_time_total = smelt_result[2]
 
                 if container.cook_time >= container.cook_time_total:
                     # Smelting complete
@@ -960,6 +951,18 @@ class ContainerManager:
 
 # Global container manager
 container_manager = ContainerManager()
+
+# AbstractFurnaceBlockEntity's recipe type per furnace block
+FURNACE_RECIPE_TYPES = {"furnace": "smelting", "blast_furnace": "blasting", "smoker": "smoking"}
+
+
+def furnace_recipe(furnace_type: str, item_id: str):
+    """(result_item, experience, cooking_time) of the furnace's recipe type for an item, or None."""
+    from .crafting import crafting_system, vanilla_recipes
+    if vanilla_recipes.loaded:
+        recipe = vanilla_recipes.cooking_recipe(FURNACE_RECIPE_TYPES.get(furnace_type, "smelting"), item_id)
+        return None if recipe is None else (recipe["result"][0], recipe["experience"], recipe["cookingtime"])
+    return crafting_system.check_smelting(item_id) if furnace_type == "furnace" else None
 
 
 # --------------------------------------------------
