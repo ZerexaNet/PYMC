@@ -25,8 +25,9 @@ BLOCK_ENTITY_TYPE_IDS = {
     "trial_spawner": 42, "vault": 43,
 }
 
-# block entity types whose update tag is not empty (SignBlockEntity, DecoratedPotBlockEntity)
-_SYNCED = ("sign", "hanging_sign", "decorated_pot")
+# block entity types whose update tag clients use (SignBlockEntity, DecoratedPotBlockEntity,
+# CampfireBlockEntity)
+_SYNCED = ("sign", "hanging_sign", "decorated_pot", "campfire")
 
 
 def block_entity_type(block_name: str) -> str | None:
@@ -36,17 +37,22 @@ def block_entity_type(block_name: str) -> str | None:
         return "hanging_sign"
     if short.endswith("_sign"):
         return "sign"
-    if short in ("chiseled_bookshelf", "decorated_pot", "jukebox"):
+    if short in ("chiseled_bookshelf", "decorated_pot", "jukebox", "beacon"):
         return short
+    if short in ("campfire", "soul_campfire"):
+        return "campfire"
     return None
 
 
 def ensure(x: int, y: int, z: int, block_name: str):
     """The block entity at a position, created when missing (BaseEntityBlock.newBlockEntity)."""
-    from .block_behavior import container_manager
     kind = block_entity_type(block_name)
-    if kind is None:
-        return None
+    return None if kind is None else ensure_kind(x, y, z, kind)
+
+
+def ensure_kind(x: int, y: int, z: int, kind: str):
+    """The block entity of a type at a position, created when missing."""
+    from .block_behavior import container_manager
     container = container_manager.get_container(x, y, z)
     if container is None or container.type != kind:
         container_manager.remove_container(x, y, z)
@@ -94,6 +100,10 @@ def client_nbt(container) -> dict | None:
         return {"front_text": _sign_text_nbt(sign_side(container, True)),
                 "back_text": _sign_text_nbt(sign_side(container, False)),
                 "is_waxed": NbtByte(1 if container.extra.get("waxed") else 0)}
+    if container.type == "campfire":
+        # ContainerHelper.saveAllItems(tag, items, true): the list is always there
+        return {"Items": [dict(_item_nbt(stack), Slot=NbtByte(slot)) for slot, stack in enumerate(container.items)
+                          if stack is not None and not stack.is_empty]}
     if container.type == "decorated_pot":
         tag = {}
         stack = container.items[0] if container.items else None

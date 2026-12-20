@@ -42,13 +42,16 @@ def _open_container(conn, window_id: int):
         container = getattr(conn, '_open_entity_container', None)
         return None if container is None else ('block', container)
 
-    from .block_behavior import container_view
+    from .block_behavior import BLOCK_ENTITY_SLOTS, container_manager, container_view
     pos = getattr(conn, '_open_container_pos', None)
     if pos is None:
         return None
     container = container_view(*pos)
     if container is None:
-        return None
+        # menus of block entities that are not hopper inventories (beacon)
+        container = container_manager.get_container(*pos)
+        if container is None or container.type not in BLOCK_ENTITY_SLOTS:
+            return None
     return ('block', container)
 
 
@@ -152,6 +155,17 @@ def _write_window_slot(conn, location, item):
         opened[1].items[idx] = item
 
 
+def _slot_limit(conn, location, item) -> int:
+    """Slot.getMaxStackSize(item): the item's stack size, capped by the slot (beacon payment: 1)."""
+    limit = item.max_stack_size
+    if location[0] == 'block':
+        opened = _open_container(conn, getattr(conn, '_open_window_id', -1))
+        if opened is not None and opened[0] == 'block' and getattr(opened[1], "owner_of", None) is None:
+            from .block_behavior import container_slot_limit
+            limit = min(limit, container_slot_limit(opened[1], location[1]))
+    return limit
+
+
 def _may_place(conn, location, item) -> bool:
     """Slot.mayPlace: block container slots can refuse items (world.block_behavior.container_may_place)."""
     if item is None or item.is_empty or location[0] != 'block':
@@ -190,16 +204,24 @@ def _click_basic(conn, location, button: int):
             conn.inventory_obj.carried_item = slot_item
             _write_window_slot(conn, location, None)
         elif slot_item is None or slot_item.is_empty:
-            _write_window_slot(conn, location, cursor)
-            conn.inventory_obj.carried_item = None
-        elif slot_item.can_stack_with(cursor) and slot_item.count < slot_item.max_stack_size:
-            moved = min(cursor.count, slot_item.max_stack_size - slot_item.count)
+            limit = _slot_limit(conn, location, cursor)
+            if cursor.count > limit:                    # Slot.safeInsert: as many as the slot holds
+                placed = cursor.copy()
+                placed.count = limit
+                _write_window_slot(conn, location, placed)
+                cursor.count -= limit
+                conn.inventory_obj.state_id += 1
+            else:
+                _write_window_slot(conn, location, cursor)
+                conn.inventory_obj.carried_item = None
+        elif slot_item.can_stack_with(cursor) and slot_item.count < _slot_limit(conn, location, slot_item):
+            moved = min(cursor.count, _slot_limit(conn, location, slot_item) - slot_item.count)
             slot_item.count += moved
             cursor.count -= moved
             if cursor.count <= 0:
                 conn.inventory_obj.carried_item = None
             conn.inventory_obj.state_id += 1
-        else:
+        elif cursor.count <= _slot_limit(conn, location, cursor):
             _write_window_slot(conn, location, cursor)
             conn.inventory_obj.carried_item = slot_item
         return
@@ -227,7 +249,7 @@ def _click_basic(conn, location, button: int):
             conn.inventory_obj.carried_item = None
         return
 
-    if slot_item.can_stack_with(cursor) and slot_item.count < slot_item.max_stack_size:
+    if slot_item.can_stack_with(cursor) and slot_item.count < _slot_limit(conn, location, slot_item):
         slot_item.count += 1
         cursor.count -= 1
         if cursor.count <= 0:
@@ -235,8 +257,8 @@ def _click_basic(conn, location, button: int):
         conn.inventory_obj.state_id += 1
 
 
-def _insert_stack_into_slots(stack, slots: list, order: list[int]) -> int:
-    """Insert a stack into selected slots. Returns the leftover count."""
+def _insert_stack_into_slots(stack, slots: list, order: list[int], slot_limit: int = 64) -> int:
+    """Insert a stack into selected slots (each holding at most slot_limit). Returns the leftover count."""
     remaining = stack.count
 
     for idx in order:
@@ -245,7 +267,7 @@ def _insert_stack_into_slots(stack, slots: list, order: list[int]) -> int:
             continue
         if not stack.can_stack_with(existing):
             continue
-        space = existing.max_stack_size - existing.count
+        space = min(existing.max_stack_size, slot_limit) - existing.count
         moved = min(space, remaining)
         existing.count += moved
         remaining -= moved
@@ -256,7 +278,7 @@ def _insert_stack_into_slots(stack, slots: list, order: list[int]) -> int:
     for idx in order:
         if slots[idx] is None or (slots[idx] is not None and slots[idx].is_empty):
             placed = stack.copy()
-            placed.count = min(placed.max_stack_size, remaining)
+            placed.count = min(placed.max_stack_size, slot_limit, remaining)
             slots[idx] = placed
             remaining -= placed.count
             if remaining <= 0:
@@ -350,10 +372,23 @@ def _click_shift(conn, window_id: int, location):
         if opened is None:
             return
         dest = opened[1].ender_chest if opened[0] == 'ender_chest' else opened[1].items
+        if opened[0] == 'block' and getattr(opened[1], 'type', '') == 'beacon':
+            # BeaconMenu.quickMoveStack: a single payment item into the empty payment slot,
+            # anything else between the inventory and the hotbar
+            if not (dest and (dest[0] is None or dest[0].is_empty) and _may_place(conn, ('block', 0), item)
+                    and item.count == 1):
+                order = list(range(0, 9)) if 9 <= idx <= 35 else list(range(9, 36))
+                _write_window_slot(conn, location, None)
+                if _insert_stack_into_slots(item, inv.slots, order) > 0:
+                    _write_window_slot(conn, location, item)
+                else:
+                    inv.state_id += 1
+                return
         if opened[0] == 'block' and not _may_place(conn, ('block', 0), item):
             return
         _write_window_slot(conn, location, None)
-        leftover = _insert_stack_into_slots(item, dest, list(range(len(dest))))
+        limit = _slot_limit(conn, ('block', 0), item) if opened[0] == 'block' else 64
+        leftover = _insert_stack_into_slots(item, dest, list(range(len(dest))), limit)
         if leftover > 0:
             _write_window_slot(conn, location, item)
         else:
@@ -374,6 +409,17 @@ def _click_number_key(conn, location, hotbar_slot: int):
     clicked = _read_window_slot(conn, location)
     hotbar_item = conn.inventory_obj.get_slot(hotbar_slot)
     if not _may_place(conn, location, hotbar_item):
+        return
+    if hotbar_item is not None and not hotbar_item.is_empty and hotbar_item.count > _slot_limit(conn, location, hotbar_item):
+        # AbstractContainerMenu SWAP: only what the slot holds goes in, the old item to the inventory
+        limit = _slot_limit(conn, location, hotbar_item)
+        placed = hotbar_item.copy()
+        placed.count = limit
+        hotbar_item.count -= limit
+        _write_window_slot(conn, location, placed)
+        if clicked is not None and not clicked.is_empty:
+            conn.inventory_obj.add_item(clicked)
+        conn.inventory_obj.state_id += 1
         return
     _write_window_slot(conn, location, hotbar_item)
     conn.inventory_obj.set_slot(hotbar_slot, clicked)
@@ -479,13 +525,14 @@ def _drag_end(conn, window_id: int, drag_button: int, player_slot_mapper,
         if amount <= 0:
             break
         slot_item = _read_window_slot(conn, location)
+        limit = _slot_limit(conn, location, cursor)
         if slot_item is None or slot_item.is_empty:
             placed = cursor.copy()
-            placed.count = amount
+            placed.count = min(amount, limit)
             _write_window_slot(conn, location, placed)
-            used += amount
-        elif slot_item.can_stack_with(cursor) and slot_item.count < slot_item.max_stack_size:
-            moved = min(amount, slot_item.max_stack_size - slot_item.count)
+            used += placed.count
+        elif slot_item.can_stack_with(cursor) and slot_item.count < limit:
+            moved = min(amount, limit - slot_item.count)
             slot_item.count += moved
             used += moved
 

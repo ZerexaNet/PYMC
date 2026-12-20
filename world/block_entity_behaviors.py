@@ -195,7 +195,10 @@ async def on_block_entity_placed(conn, server, name: str, pos) -> None:
 
 
 async def on_block_entity_removed(server, name: str, pos, entity) -> None:
-    """Removal side effects other than dropping the items: a jukebox stops its song."""
+    """Removal side effects other than dropping the items: a jukebox stops its song, a beacon
+    plays its deactivation sound (BeaconBlockEntity.setRemoved)."""
+    if entity is not None and entity.type == "beacon" and hasattr(server, "play_sound"):
+        await server.play_sound(pos, "minecraft:block.beacon.deactivate", 1.0, 1.0, 4)
     if entity is not None and entity.type == "jukebox" and any(i is not None and not i.is_empty
                                                                for i in entity.items):
         from handlers.play.blocks import _broadcast_world_event
@@ -358,11 +361,110 @@ class Lodestone(_Use):
         return True
 
 
+# ---------------------------------------------------------------- campfire
+
+# RecipeType.CAMPFIRE_COOKING in 1.21.1 (data/minecraft/recipe/*_from_campfire_cooking.json): all 600 ticks
+CAMPFIRE_RECIPES = {
+    "minecraft:beef": "minecraft:cooked_beef", "minecraft:chicken": "minecraft:cooked_chicken",
+    "minecraft:cod": "minecraft:cooked_cod", "minecraft:salmon": "minecraft:cooked_salmon",
+    "minecraft:mutton": "minecraft:cooked_mutton", "minecraft:porkchop": "minecraft:cooked_porkchop",
+    "minecraft:rabbit": "minecraft:cooked_rabbit", "minecraft:potato": "minecraft:baked_potato",
+    "minecraft:kelp": "minecraft:dried_kelp",
+}
+CAMPFIRE_COOK_TIME = 600
+
+
+def _campfire_times(fire) -> tuple[list, list]:
+    times = fire.extra.setdefault("times", [0, 0, 0, 0])           # CookingTimes
+    totals = fire.extra.setdefault("totals", [0, 0, 0, 0])         # CookingTotalTimes
+    return times, totals
+
+
+class Campfire(_Use):
+    """CampfireBlock.useItemOn: food with a campfire recipe goes into a free slot
+    (CampfireBlockEntity.getCookableRecipe / placeFood)."""
+
+    async def handle(self, conn, server, x, y, z, face, state, name, props):
+        fire = ensure(x, y, z, name)
+        held = _held(conn)
+        if held is None or held.item_id not in CAMPFIRE_RECIPES:
+            return False
+        free = [i for i, stack in enumerate(fire.items) if stack is None or stack.is_empty]
+        if not free:
+            return True                                     # a recipe but no free slot: CONSUME
+        times, totals = _campfire_times(fire)
+        slot = free[0]
+        totals[slot] = CAMPFIRE_COOK_TIME
+        times[slot] = 0
+        fire.items[slot] = _take_one(conn, held)
+        await _consume(conn)
+        await broadcast_block_entity(server, (x, y, z))
+        return True
+
+
+async def tick_campfire(server, pos, fire) -> None:
+    """CampfireBlockEntity.cookTick (lit) / cooldownTick (unlit)."""
+    state = _state(server, *pos)
+    if state is None:
+        return
+    name, props = _name_props(state)
+    if not name.endswith("campfire"):
+        return
+    times, totals = _campfire_times(fire)
+    if props.get("lit") != "true":
+        for i in range(len(fire.items)):
+            if times[i] > 0:
+                times[i] = max(0, min(times[i] - 2, totals[i]))
+        return
+    changed = False
+    for i, stack in enumerate(fire.items):
+        if stack is None or stack.is_empty:
+            continue
+        times[i] += 1
+        if times[i] < totals[i]:
+            continue
+        from .inventory import ItemStack
+        result = ItemStack(CAMPFIRE_RECIPES.get(stack.item_id, stack.item_id), 1)
+        fire.items[i] = None
+        changed = True
+        # Containers.dropItemStack: somewhere inside the block, a small upward push
+        x, y, z = pos
+        entity = server.entity_manager.create_item(x + 0.125 + random.random() * 0.75, y + random.random() * 0.75,
+                                                   z + 0.125 + random.random() * 0.75, item_name=result.item_id,
+                                                   count=1, stack=result)
+        entity.vy = 0.2
+        from handlers.play.entities import broadcast_entity_spawn
+        await broadcast_entity_spawn(server, entity)
+    if changed:
+        await broadcast_block_entity(server, pos)
+
+
+_TICKS = [0]
+
+
+async def tick_block_entities(server) -> None:
+    """Server tick: campfires every tick, beacons every 80 ticks (BeaconBlockEntity.tick)."""
+    from .block_behavior import container_manager
+    from .beacon import tick_beacon
+    _TICKS[0] += 1
+    beacons = _TICKS[0] % 80 == 0
+    for pos, entity in list(container_manager.containers.items()):
+        if entity.type == "campfire":
+            await tick_campfire(server, pos, entity)
+        elif beacons and entity.type == "beacon":
+            await tick_beacon(server, pos, entity)
+
+
 def register(behaviors: dict) -> None:
     behaviors["minecraft:chiseled_bookshelf"] = ChiseledBookshelf()
     behaviors["minecraft:decorated_pot"] = DecoratedPot()
     behaviors["minecraft:jukebox"] = Jukebox()
     behaviors["minecraft:lodestone"] = Lodestone()
+    fire = Campfire()
+    behaviors["minecraft:campfire"] = fire
+    behaviors["minecraft:soul_campfire"] = fire
+    from .beacon import BeaconBehavior
+    behaviors["minecraft:beacon"] = BeaconBehavior()
 
 
 SIGN = Sign()

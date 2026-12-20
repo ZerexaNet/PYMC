@@ -309,6 +309,9 @@ async def handle_play(conn: Connection, packet_id: int, payload: bytes,
         await _handle_arm_animation(conn, payload, server)
     elif name == "player_abilities":
         _handle_player_abilities(conn, payload)
+    elif name == "set_beacon_effect":
+        from world.beacon import handle_set_beacon
+        await handle_set_beacon(conn, payload, server)
     elif name == "update_sign":
         from world.block_entity_behaviors import handle_update_sign
         await handle_update_sign(conn, payload, server)
@@ -465,8 +468,9 @@ async def _handle_close_container(conn: Connection, payload: bytes, server=None)
     await close_block_menu(conn, server)
 
     from world.enchanting_window import return_inputs
+    from world.beacon import return_payment
     from world.inventory_interactions import _drop_stack
-    for stack in return_inputs(conn, window_id):
+    for stack in return_inputs(conn, window_id) + return_payment(conn):
         await _drop_stack(conn, server, stack, stack.count)
     conn._open_entity_container = None
     conn._open_window_id = None
