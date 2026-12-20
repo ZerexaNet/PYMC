@@ -298,7 +298,14 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
             for index, item in enumerate(container.items):
                 if index == result:
                     continue
-                if item is not None and not item.is_empty:
+                if item is not None and not item.is_empty and container.type == "lectern":
+                    # LecternBlock.popBook: above the lectern, a quarter block towards its front
+                    from world.lectern import book_drop_position
+                    entity = server.entity_manager.create_item(*book_drop_position(current, x, y, z),
+                                                               item_name=item.item_id, count=item.count, stack=item)
+                    entity.pickup_delay = 10
+                    await broadcast_entity_spawn(server, entity)
+                elif item is not None and not item.is_empty:
                     entity = server.entity_manager.create_item(
                         x + 0.5, y + 0.5, z + 0.5,
                         item_name=item.item_id, count=item.count, stack=item

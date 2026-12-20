@@ -671,7 +671,7 @@ class BlockBehavior:
 # block entities kept in the container store that are not inventories for hoppers or comparators
 # (world/block_entities.py): type -> slot count
 BLOCK_ENTITY_SLOTS = {"sign": 0, "hanging_sign": 0, "chiseled_bookshelf": 6, "decorated_pot": 1, "jukebox": 1,
-                      "campfire": 4, "beacon": 1}
+                      "campfire": 4, "beacon": 1, "lectern": 1}
 
 
 @dataclass
@@ -2271,6 +2271,8 @@ from .workstations import register as _register_workstations  # noqa: E402
 _register_workstations(BLOCK_BEHAVIORS)
 from .block_entity_behaviors import register as _register_block_entities  # noqa: E402
 _register_block_entities(BLOCK_BEHAVIORS)
+from .lectern import register as _register_lectern  # noqa: E402
+_register_lectern(BLOCK_BEHAVIORS)
 
 _BY_SUFFIX = (("_trapdoor", TrapdoorBehavior()), ("_door", DoorBehavior()),
               ("_fence_gate", FenceGateBehavior()), ("_sign", SignBehavior()))

@@ -911,6 +911,38 @@ struct Composter : Behavior {
     int analog_output(Level& L, int st, Pos) override { return L.table.prop_int(st, "level"); }
 };
 
+// LecternBlock: a page turn (world/lectern.py) powers it, 2 ticks later it switches off;
+// comparators read the page through the container-signal callback.
+struct Lectern : Behavior {
+    int self;
+    explicit Lectern(int s) : self(s) {}
+    void on_place(Level& L, int st, Pos pos, int old, bool) override {
+        bool was = L.is_block(old, self) && prop_true(L, old, "powered");
+        if (prop_true(L, st, "powered") && !was) {
+            L.update_neighbors_at(pos.rel(DOWN), self);
+            L.schedule_tick(pos, self, 2);
+        }
+    }
+    void tick(Level& L, int st, Pos pos) override {
+        if (prop_true(L, st, "powered")) {
+            L.set_block(pos, L.table.with(st, "powered", false), UPDATE_ALL);
+            L.update_neighbors_at(pos.rel(DOWN), self);
+        }
+    }
+    void on_remove(Level& L, int st, Pos pos, int nw, bool) override {
+        if (!L.is_block(nw, self) && prop_true(L, st, "powered")) L.update_neighbors_at(pos.rel(DOWN), self);
+    }
+    int get_signal(Level& L, int st, Pos, Dir) override { return prop_true(L, st, "powered") ? 15 : 0; }
+    int get_direct_signal(Level& L, int st, Pos, Dir d) override {
+        return d == UP && prop_true(L, st, "powered") ? 15 : 0;
+    }
+    bool is_signal_source(int) override { return true; }
+    bool has_analog_output(int) override { return true; }
+    int analog_output(Level& L, int st, Pos pos) override {
+        return prop_true(L, st, "has_book") ? container_signal(L, pos) : 0;
+    }
+};
+
 struct LeveledAnalog : Behavior {
     const char* key;
     int mode;  // 0 raw, 1 cake, 2 anchor
@@ -1664,6 +1696,7 @@ inline void build_registry(Level& L) {
         else if (ends_with(s, "_coral_fan")) add(i, new CoralFan(false));
         else if (s == "chest" || s == "trapped_chest") add(i, new ChestBlock(i));
         else if (s == "composter") add(i, new Composter(i));
+        else if (s == "lectern") add(i, new Lectern(i));
         else if (s == "barrel" || s == "furnace" || s == "blast_furnace" ||
                  s == "smoker" || s == "brewing_stand" || s == "crafter" || ends_with(s, "shulker_box"))
             add(i, new Container());

@@ -1354,9 +1354,50 @@ class Composter(Block):
         return int(prop(state, "level", 0))
 
 
+class Lectern(Block):
+    """LecternBlock: a page turn (world/lectern.py) powers it; it switches off 2 ticks later
+    (signalPageChange / tick). Comparators read the page through container_signal."""
+    name = "minecraft:lectern"
+
+    def on_place(self, level, state, pos, old, moved):
+        was_powered = name_of(old) == self.name and prop(old, "powered") == "true"
+        if prop(state, "powered") == "true" and not was_powered:
+            level.update_neighbors_at(rel(pos, "down"), self.name)     # LecternBlock.updateBelow
+            level.schedule_tick(pos, self.name, 2)
+
+    def tick(self, level, state, pos):
+        if prop(state, "powered") == "true":
+            level.set_block(pos, with_props(state, powered="false"), UPDATE_ALL)
+            level.update_neighbors_at(rel(pos, "down"), self.name)
+
+    def on_remove(self, level, state, pos, new, moved):
+        if name_of(new) != self.name and prop(state, "powered") == "true":
+            level.update_neighbors_at(rel(pos, "down"), self.name)
+
+    def get_signal(self, level, state, pos, direction) -> int:
+        return 15 if prop(state, "powered") == "true" else 0
+
+    def get_direct_signal(self, level, state, pos, direction) -> int:
+        return 15 if direction == "up" and prop(state, "powered") == "true" else 0
+
+    def is_signal_source(self, state) -> bool:
+        return True
+
+    def has_analog_output(self, state) -> bool:
+        return True
+
+    def analog_output(self, level, state, pos) -> int:
+        return container_signal(pos) if prop(state, "has_book") == "true" else 0
+
+
 def container_signal(pos) -> int:
-    """AbstractContainerMenu.getRedstoneSignalFromContainer (double chests count as one)."""
-    from ..block_behavior import container_view
+    """AbstractContainerMenu.getRedstoneSignalFromContainer (double chests count as one);
+    a lectern gives LecternBlockEntity.getRedstoneSignal."""
+    from ..block_behavior import container_manager, container_view
+    held = container_manager.get_container(*pos)
+    if held is not None and held.type == "lectern":
+        from ..lectern import comparator_signal
+        return comparator_signal(held)
     container = container_view(*pos)
     if container is None or not len(container.items):
         return 0
@@ -1870,6 +1911,8 @@ def build_registry() -> dict:
             add(ChestBlock(name))
         elif short == "composter":
             add(Composter())
+        elif short == "lectern":
+            add(Lectern())
         elif short in ("barrel", "furnace", "blast_furnace", "smoker",
                        "brewing_stand", "crafter") or short.endswith("shulker_box"):
             add(Container(name))

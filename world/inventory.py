@@ -508,6 +508,57 @@ SLOT_COMPONENT_MAP_ID = 26               # minecraft:map_id (MapId: VarInt)
 SLOT_COMPONENT_MAP_POST_PROCESSING = 28  # minecraft:map_post_processing (VarInt: 0 lock, 1 scale)
 SLOT_COMPONENT_BANNER_PATTERNS = 49      # minecraft:banner_patterns (list of pattern holder + DyeColor id)
 MAP_POST_PROCESSING = ("lock", "scale")
+SLOT_COMPONENT_WRITABLE_BOOK = 33        # minecraft:writable_book_content (list of Filterable<String> pages)
+SLOT_COMPONENT_WRITTEN_BOOK = 34         # minecraft:written_book_content (title, author, generation, pages, resolved)
+
+
+def _filterable(value, write) -> bytes:
+    """Filterable.streamCodec: raw, then an optional filtered value."""
+    from protocol.data_types import write_boolean
+    filtered = value.get("filtered")
+    out = write(value.get("raw", ""))
+    return out + (write_boolean(True) + write(filtered) if filtered is not None else write_boolean(False))
+
+
+def _read_filterable(data: bytes, offset: int, read) -> tuple[dict, int]:
+    from protocol.data_types import read_boolean
+    raw, offset = read(data, offset)
+    value = {"raw": raw}
+    has_filtered, offset = read_boolean(data, offset)
+    if has_filtered:
+        value["filtered"], offset = read(data, offset)
+    return value, offset
+
+
+def _write_component_hex(value) -> bytes:
+    """A text component kept as the hex of its network NBT (ComponentSerialization.STREAM_CODEC)."""
+    return bytes.fromhex(str(value))
+
+
+def _read_component_hex(data: bytes, offset: int) -> tuple[str, int]:
+    from protocol.nbt import decode_nbt
+    _tag, end = decode_nbt(data, offset, with_type=True, with_name=False)
+    return data[offset:end].hex(), end
+
+
+def _book_payload(component: int, content) -> bytes | None:
+    from protocol.data_types import write_boolean, write_string
+    if not isinstance(content, dict):
+        return None
+    pages = list(content.get("pages") or [])
+    if component == SLOT_COMPONENT_WRITABLE_BOOK:
+        out = bytearray(write_varint(len(pages)))
+        for entry in pages:
+            out.extend(_filterable(entry, write_string))
+        return bytes(out)
+    out = bytearray(_filterable(content.get("title") or {"raw": ""}, write_string))
+    out.extend(write_string(str(content.get("author", ""))))
+    out.extend(write_varint(int(content.get("generation", 0))))
+    out.extend(write_varint(len(pages)))
+    for entry in pages:
+        out.extend(_filterable(entry, _write_component_hex))
+    out.extend(write_boolean(bool(content.get("resolved", False))))
+    return bytes(out)
 
 
 def _banner_patterns_payload(layers) -> bytes | None:
@@ -666,6 +717,13 @@ def encode_slot_entry(item: ItemStack | None) -> bytes:
             components.extend(write_boolean(False))
         components.extend(write_boolean(bool(tracker.get("tracked", True))))
         component_count += 1
+    for key, component in (("writable_book_content", SLOT_COMPONENT_WRITABLE_BOOK),
+                           ("written_book_content", SLOT_COMPONENT_WRITTEN_BOOK)):
+        book_data = _book_payload(component, nbt.get(key))
+        if book_data is not None:
+            components.extend(write_varint(component))
+            components.extend(book_data)
+            component_count += 1
     if nbt.get("map_id") is not None:
         components.extend(write_varint(SLOT_COMPONENT_MAP_ID))
         components.extend(write_varint(int(nbt["map_id"])))
@@ -769,6 +827,27 @@ def decode_slot_entry(data: bytes, offset: int = 0) -> tuple[ItemStack | None, i
                 tracker["pos"] = list(target)
             tracker["tracked"], offset = read_boolean(data, offset)
             nbt["lodestone_tracker"] = tracker
+        elif component_type == SLOT_COMPONENT_WRITABLE_BOOK:
+            from protocol.data_types import read_string
+            size, offset = read_varint(data, offset)
+            pages = []
+            for _ in range(size):
+                entry, offset = _read_filterable(data, offset, read_string)
+                pages.append(entry)
+            nbt["writable_book_content"] = {"pages": pages}
+        elif component_type == SLOT_COMPONENT_WRITTEN_BOOK:
+            from protocol.data_types import read_boolean, read_string
+            title, offset = _read_filterable(data, offset, read_string)
+            author, offset = read_string(data, offset)
+            generation, offset = read_varint(data, offset)
+            size, offset = read_varint(data, offset)
+            pages = []
+            for _ in range(size):
+                entry, offset = _read_filterable(data, offset, _read_component_hex)
+                pages.append(entry)
+            resolved, offset = read_boolean(data, offset)
+            nbt["written_book_content"] = {"title": title, "author": author, "generation": generation,
+                                           "pages": pages, "resolved": resolved}
         elif component_type == SLOT_COMPONENT_MAP_ID:
             nbt["map_id"], offset = read_varint(data, offset)
         elif component_type == SLOT_COMPONENT_MAP_POST_PROCESSING:
