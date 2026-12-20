@@ -632,9 +632,11 @@ class Auditor:
         if unknown:
             issues.append("LX:掉落不存在的物品 " + ",".join(k.split(":")[-1] for k in unknown))
         if block.get("drops") and not drops:
-            # chance based tables (gravel, leaves...) get more tries
+            # chance based tables (gravel, leaves...) get more tries. Leaves
+            # drop nothing about 93% of the time (96% for jungle), so 40 tries
+            # still missed on ~5% of runs; 400 brings that below 1e-7.
             stack = ItemStack(tool, 1) if tool else None
-            if not any(get_block_drops(name, stack, self.props_of(state)) for _ in range(40)):
+            if not any(get_block_drops(name, stack, self.props_of(state)) for _ in range(400)):
                 issues.append("L:挖掘无掉落(原版有掉落)")
 
     def check_interaction(self, name, short, state, row):
