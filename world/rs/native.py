@@ -43,7 +43,7 @@ COMPOST = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_int)
 
 CHUNK_BYTES = 384 * 16 * 16 * 2
 
-FX_DROP, FX_SOUND, FX_NOTE, FX_DISPENSE, FX_PRIME_TNT, FX_BURNOUT = 1, 2, 3, 4, 5, 6
+FX_DROP, FX_SOUND, FX_NOTE, FX_DISPENSE, FX_PRIME_TNT, FX_BURNOUT, FX_CRAFT = 1, 2, 3, 4, 5, 6, 7
 SOUNDS = {1: "minecraft:block.lever.click", 2: "minecraft:block.stone_button.click_on",
           3: "minecraft:block.wooden_button.click_on", 4: "minecraft:block.piston.extend",
           5: "minecraft:block.piston.contract", 6: "minecraft:block.composter.fill",
@@ -220,6 +220,23 @@ def _chunk_set(get_chunk, x: float, y: float, z: float, reach: float):
 
 # ------------------------------------------------------------------ engine
 
+def slot_accepts_through_face(container, slot: int, stack) -> bool:
+    """canPlaceItem for the slots _block_slots marks "checked per item" (flag 2): shulker boxes,
+    brewing stands, crafters, else a furnace's fuel slot."""
+    from ..crafting import FUEL_VALUES
+    kind = getattr(container, "type", "")
+    if kind == "shulker_box":
+        from ..block_behavior import container_may_place
+        return container_may_place(container, slot, stack.item_id)
+    if kind == "brewing_stand":
+        from ..block_behavior import brewing_can_place
+        return brewing_can_place(container, slot, stack.item_id)
+    if kind == "crafter":
+        from ..crafter import can_place_item
+        return can_place_item(container, slot, stack)
+    return FUEL_VALUES.get(stack.item_id, 0) > 0 or stack.item_id == "minecraft:bucket"
+
+
 class NativeRedstoneEngine(RedstoneEngine):
     """RedstoneEngine on top of native/vanilla (plus vanilla hoppers)."""
 
@@ -392,6 +409,9 @@ class NativeRedstoneEngine(RedstoneEngine):
                     flags = 1 | 4
                 records.append((0, pos[0], pos[1], pos[2], slot, stack, flags))
             return records
+        if getattr(view, "type", "") == "crafter":
+            # CrafterBlockEntity.canPlaceItem: every slot, checked per item (disabled slots, spreading)
+            return [(0, pos[0], pos[1], pos[2], slot, items[slot], 2 | 4) for slot in range(len(items))]
         if getattr(view, "type", "") == "shulker_box":
             # ShulkerBoxBlockEntity.canPlaceItemThroughFace: every slot, checked per item
             return [(0, pos[0], pos[1], pos[2], slot, items[slot], 2 | 4) for slot in range(len(items))]
@@ -417,17 +437,9 @@ class NativeRedstoneEngine(RedstoneEngine):
 
     def _cb_can_place(self, kind, a, b, c, slot, item, face):
         try:
-            from ..crafting import FUEL_VALUES
             proto = self._item_proto[item]
             container = self._owner_container(kind, a, b, c)
-            if proto is not None and getattr(container, "type", "") == "shulker_box":
-                from ..block_behavior import container_may_place
-                return 1 if container_may_place(container, slot, proto.item_id) else 0
-            if proto is not None and getattr(container, "type", "") == "brewing_stand":
-                from ..block_behavior import brewing_can_place
-                return 1 if brewing_can_place(container, slot, proto.item_id) else 0
-            return 1 if proto is not None and (FUEL_VALUES.get(proto.item_id, 0) > 0
-                                               or proto.item_id == "minecraft:bucket") else 0
+            return 1 if proto is not None and slot_accepts_through_face(container, slot, proto) else 0
         except Exception:
             return 0
 
@@ -622,6 +634,8 @@ class NativeRedstoneEngine(RedstoneEngine):
                 manager = getattr(self.server, "entity_manager", None)
                 if manager is not None:
                     manager.create_tnt(x + 0.5, y, z + 0.5)
+            elif kind == FX_CRAFT:
+                self.pending_effects.append(("craft", {"pos": pos}))
             elif kind == FX_DISPENSE:
                 self._dispense({"pos": pos, "facing": DIR_NAMES[a] if 0 <= a < 6 else "north",
                                 "block": "minecraft:dropper" if b else "minecraft:dispenser"})

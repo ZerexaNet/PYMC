@@ -292,6 +292,9 @@ async def handle_play(conn: Connection, packet_id: int, payload: bytes,
         await broadcast_player_equipment(server, conn)
     elif name == "close_container":
         await _handle_close_container(conn, payload, server)
+    elif name == "container_slot_state_changed":
+        from world.crafter import handle_slot_state_changed
+        await handle_slot_state_changed(conn, payload, server)
     elif name == "interact":
         await _handle_interact(conn, payload, server)
     elif name == "steer_vehicle":

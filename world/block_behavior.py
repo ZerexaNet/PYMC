@@ -713,7 +713,7 @@ class ContainerData:
                     self.enchant_seed = _random.getrandbits(31)
             elif self.type == "anvil":
                 self.items = [None] * 3  # 0 left, 1 right, 2 result
-            elif self.type == "dropper" or self.type == "dispenser":
+            elif self.type in ("dropper", "dispenser", "crafter"):
                 self.items = [None] * 9
             elif self.type in BLOCK_ENTITY_SLOTS:
                 self.items = [None] * BLOCK_ENTITY_SLOTS[self.type]
@@ -1226,6 +1226,9 @@ def container_may_place(container, slot: int, item_id: str) -> bool:
     if getattr(container, "type", "") in _workstation_slots():
         from .workstations import may_place
         return may_place(container, slot, item_id)
+    if getattr(container, "type", "") == "crafter":
+        from .crafter import slot_accepts
+        return slot_accepts(container, slot)
     return True
 
 
@@ -2273,6 +2276,8 @@ from .block_entity_behaviors import register as _register_block_entities  # noqa
 _register_block_entities(BLOCK_BEHAVIORS)
 from .lectern import register as _register_lectern  # noqa: E402
 _register_lectern(BLOCK_BEHAVIORS)
+from .crafter import register as _register_crafter  # noqa: E402
+_register_crafter(BLOCK_BEHAVIORS)
 
 _BY_SUFFIX = (("_trapdoor", TrapdoorBehavior()), ("_door", DoorBehavior()),
               ("_fence_gate", FenceGateBehavior()), ("_sign", SignBehavior()))

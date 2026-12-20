@@ -1353,6 +1353,9 @@ class MinecraftServer:
                 view = container_view(*open_pos)
                 if view is not None and pos in getattr(view, "positions", (open_pos,)):
                     await _sync_open_container(player, player._open_window_id)
+        elif kind == "craft":
+            from world.crafter import craft
+            await craft(self, payload["pos"])
         elif kind == "explosion":
             self.queue_explosion(payload["x"] + 0.5, payload["y"] + 0.0625, payload["z"] + 0.5, 4.0)
 

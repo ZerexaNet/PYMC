@@ -460,7 +460,7 @@ _TICKS = [0]
 
 
 async def tick_block_entities(server) -> None:
-    """Server tick: campfires every tick, beacons every 80 ticks (BeaconBlockEntity.tick)."""
+    """Server tick: campfires and crafters every tick, beacons every 80 ticks (BeaconBlockEntity.tick)."""
     from .block_behavior import container_manager
     from .beacon import tick_beacon
     _TICKS[0] += 1
@@ -468,6 +468,9 @@ async def tick_block_entities(server) -> None:
     for pos, entity in list(container_manager.containers.items()):
         if entity.type == "campfire":
             await tick_campfire(server, pos, entity)
+        elif entity.type == "crafter" and entity.extra.get("crafting_ticks"):
+            from .crafter import tick_crafter
+            await tick_crafter(server, pos, entity)
         elif beacons and entity.type == "beacon":
             await tick_beacon(server, pos, entity)
 
