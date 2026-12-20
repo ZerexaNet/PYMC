@@ -1,7 +1,5 @@
 {
  "F": [
-  "beacon",
-  "campfire",
   "cartography_table",
   "chain_command_block",
   "command_block",
@@ -15,7 +13,6 @@
   "redstone_ore",
   "repeating_command_block",
   "smithing_table",
-  "soul_campfire",
   "stonecutter",
   "structure_block",
   "vault"

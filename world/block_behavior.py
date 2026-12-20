@@ -670,7 +670,8 @@ class BlockBehavior:
 
 # block entities kept in the container store that are not inventories for hoppers or comparators
 # (world/block_entities.py): type -> slot count
-BLOCK_ENTITY_SLOTS = {"sign": 0, "hanging_sign": 0, "chiseled_bookshelf": 6, "decorated_pot": 1, "jukebox": 1}
+BLOCK_ENTITY_SLOTS = {"sign": 0, "hanging_sign": 0, "chiseled_bookshelf": 6, "decorated_pot": 1, "jukebox": 1,
+                      "campfire": 4, "beacon": 1}
 
 
 @dataclass
@@ -1199,10 +1200,19 @@ def brewing_mixes(container) -> list:
 def container_may_place(container, slot: int, item_id: str) -> bool:
     """Slot.mayPlace for block container slots that restrict items (by hand or by hopper).
     Shulker boxes: ShulkerBoxSlot / ShulkerBoxBlockEntity.canPlaceItemThroughFace refuse items
-    that cannot go inside containers (Item.canFitInsideContainerItems: shulker boxes)."""
+    that cannot go inside containers (Item.canFitInsideContainerItems: shulker boxes).
+    Beacons: BeaconMenu.PaymentSlot takes beacon_payment_items only."""
     if getattr(container, "type", "") == "shulker_box":
         return not item_id.endswith("shulker_box")
+    if getattr(container, "type", "") == "beacon":
+        from .beacon import is_payment
+        return is_payment(item_id)
     return True
+
+
+def container_slot_limit(container, slot: int) -> int:
+    """Slot.getMaxStackSize: 64 unless the slot holds fewer (BeaconMenu.PaymentSlot: 1)."""
+    return 1 if getattr(container, "type", "") == "beacon" else 64
 
 
 def brewing_can_place(container, slot: int, item_id: str) -> bool:

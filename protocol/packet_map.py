@@ -825,6 +825,7 @@ SERVERBOUND_PACKETS = {
         "enchant_item": 0x0D,
         "pong": 0x27,
         "held_item_slot": 0x2F,
+        "set_beacon_effect": 0x2E,
         "set_creative_mode_slot": 0x32,
         "update_sign": 0x35,
         "arm_animation": 0x36,
