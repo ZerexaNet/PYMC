@@ -810,6 +810,7 @@ SERVERBOUND_PACKETS = {
         "close_container": 0x0F,
         "container_slot_state_changed": 0x10,
         "custom_payload": 0x12,
+        "edit_book": 0x14,
         "interact": 0x16,
         "keep_alive": 0x18,
         "player_position": 0x1A,

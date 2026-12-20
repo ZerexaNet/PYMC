@@ -28,9 +28,48 @@ TAG_INT_ARRAY = 11
 TAG_LONG_ARRAY = 12
 
 
+def encode_mutf8(s: str) -> bytes:
+    """Java Modified UTF-8 (DataOutput.writeUTF): U+0000 as C0 80, and characters
+    outside the BMP as their two UTF-16 surrogates, three bytes each. Plain UTF-8
+    differs only for those, and the client's readUTF rejects 4-byte sequences."""
+    if s.isascii() and "\0" not in s:
+        return s.encode("ascii")
+    out = bytearray()
+    units = s.encode("utf-16-be", "surrogatepass")
+    for i in range(0, len(units), 2):
+        c = (units[i] << 8) | units[i + 1]
+        if 0 < c < 0x80:
+            out.append(c)
+        elif c < 0x800:
+            out += bytes((0xC0 | (c >> 6), 0x80 | (c & 0x3F)))
+        else:
+            out += bytes((0xE0 | (c >> 12), 0x80 | ((c >> 6) & 0x3F), 0x80 | (c & 0x3F)))
+    return bytes(out)
+
+
+def decode_mutf8(raw: bytes) -> str:
+    """Inverse of encode_mutf8 (DataInput.readUTF); bad bytes become U+FFFD."""
+    if raw.isascii():
+        return raw.decode("ascii")
+    units = bytearray()
+    i, n = 0, len(raw)
+    while i < n:
+        b = raw[i]
+        if b < 0x80:
+            c, i = b, i + 1
+        elif b & 0xE0 == 0xC0 and i + 1 < n:
+            c, i = ((b & 0x1F) << 6) | (raw[i + 1] & 0x3F), i + 2
+        elif b & 0xF0 == 0xE0 and i + 2 < n:
+            c, i = ((b & 0x0F) << 12) | ((raw[i + 1] & 0x3F) << 6) | (raw[i + 2] & 0x3F), i + 3
+        else:
+            c, i = 0xFFFD, i + 1
+        units += bytes((c >> 8, c & 0xFF))
+    return units.decode("utf-16-be", "replace")
+
+
 def _encode_string(s: str) -> bytes:
     """编码 NBT 字符串 (无符号 Short 长度前缀 + Modified UTF-8)。"""
-    encoded = s.encode('utf-8')
+    encoded = encode_mutf8(s)
     return struct.pack('>H', len(encoded)) + encoded
 
 
@@ -252,7 +291,7 @@ def _decode_string(data: bytes, offset: int) -> tuple[str, int]:
     """解码 NBT 字符串。"""
     length = struct.unpack_from('>H', data, offset)[0]
     offset += 2
-    s = data[offset:offset + length].decode('utf-8', errors='replace')
+    s = decode_mutf8(bytes(data[offset:offset + length]))
     return s, offset + length
 
 
