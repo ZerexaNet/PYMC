@@ -141,6 +141,8 @@ async def send_join_game(conn: Connection, server):
         await send_difficulty(conn, server)
         await send_abilities(conn)
         await send_held_slot(conn)
+        from world.recipe_packets import send_update_recipes
+        await send_update_recipes(conn)      # PlayerList.placeNewPlayer: after Set Held Item
         await send_op_level(conn, server)
         from commands.brigadier import send_commands
         await send_commands(conn, server)

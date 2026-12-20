@@ -223,7 +223,7 @@ g++ -O2 -std=c++17 -ffp-contract=off -pthread -o native/terrain_gen native/terra
 python3 tools/gen_worldgen_data.py
 ```
 
-合成配方 `world/data/recipes.json` 同样由 `tools/gen_recipe_data.py` 从原版 1.21.1 数据生成（已附带）：
+配方 `world/data/recipes.json`（合成、熔炼/高炉/烟熏/营火、切石、锻造，共 1290 个）同样由 `tools/gen_recipe_data.py` 从原版 1.21.1 数据生成（已附带）：
 
 ```bash
 python3 tools/gen_recipe_data.py

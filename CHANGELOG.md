@@ -2,6 +2,11 @@
 
 ## 未发布
 
+### 配方
+- `world/data/recipes.json` 补全原版 1.21.1 的全部 1290 个配方：在合成配方之外加入熔炼、高炉、烟熏、营火、切石、锻造（升级与纹饰）和特殊配方。
+- 进服时发送 Update Recipes 包，客户端的切石机列表和配方书有了内容。
+- 熔炉、高炉、烟熏炉按各自的原版配方类型和烧制时间工作：高炉只烧矿石类、烟熏炉只烤食物，各 100 tick。之前三者都用同一份手写的 49 个熔炼配方，高炉和烟熏炉速度还被重复加倍。营火配方也改为读取这份数据。
+
 ### 生电特性开关
 - `server.properties` 开关（默认 `true` = 原版行为）：`tnt-duplication`、`quasi-connectivity`、`bud-switch`、`zero-tick-piston`、`rail-duplication`、`carpet-duping`、`gravity-block-duping`，以及原版配置项 `max-chained-neighbor-updates`（连锁方块更新上限，超过后跳过剩余更新，负数为不限）。关闭后真正禁用对应机制：TNT 等方块在推动中被点燃/破坏时不再复制、活塞/发射器/投掷器失去准连接、邻近更新时活塞重新检查不再 BUD、0t 活塞等推出完成再收回（粘性活塞不再吐方块）、铁轨/地毯/重力方块推动即破坏。
 - 新增 `/techrule [开关] [值|default]`（需要 gamerule 权限）：运行中查看和切换，立即生效并写回 server.properties。

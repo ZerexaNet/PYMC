@@ -363,7 +363,8 @@ class Lodestone(_Use):
 
 # ---------------------------------------------------------------- campfire
 
-# RecipeType.CAMPFIRE_COOKING in 1.21.1 (data/minecraft/recipe/*_from_campfire_cooking.json): all 600 ticks
+# RecipeType.CAMPFIRE_COOKING in 1.21.1 (data/minecraft/recipe/*_from_campfire_cooking.json): all 600 ticks.
+# Only used when world/data/recipes.json is missing.
 CAMPFIRE_RECIPES = {
     "minecraft:beef": "minecraft:cooked_beef", "minecraft:chicken": "minecraft:cooked_chicken",
     "minecraft:cod": "minecraft:cooked_cod", "minecraft:salmon": "minecraft:cooked_salmon",
@@ -372,6 +373,16 @@ CAMPFIRE_RECIPES = {
     "minecraft:kelp": "minecraft:dried_kelp",
 }
 CAMPFIRE_COOK_TIME = 600
+
+
+def campfire_recipe(item_id: str):
+    """(result, cooking time) of the campfire_cooking recipe for an item (world/data/recipes.json), or None."""
+    from .crafting import vanilla_recipes
+    if vanilla_recipes.loaded:
+        recipe = vanilla_recipes.cooking_recipe("campfire_cooking", item_id)
+        return None if recipe is None else (recipe["result"][0], recipe["cookingtime"])
+    result = CAMPFIRE_RECIPES.get(item_id)
+    return None if result is None else (result, CAMPFIRE_COOK_TIME)
 
 
 def _campfire_times(fire) -> tuple[list, list]:
@@ -387,14 +398,15 @@ class Campfire(_Use):
     async def handle(self, conn, server, x, y, z, face, state, name, props):
         fire = ensure(x, y, z, name)
         held = _held(conn)
-        if held is None or held.item_id not in CAMPFIRE_RECIPES:
+        recipe = None if held is None else campfire_recipe(held.item_id)
+        if recipe is None:
             return False
         free = [i for i, stack in enumerate(fire.items) if stack is None or stack.is_empty]
         if not free:
             return True                                     # a recipe but no free slot: CONSUME
         times, totals = _campfire_times(fire)
         slot = free[0]
-        totals[slot] = CAMPFIRE_COOK_TIME
+        totals[slot] = recipe[1]
         times[slot] = 0
         fire.items[slot] = _take_one(conn, held)
         await _consume(conn)
@@ -424,7 +436,8 @@ async def tick_campfire(server, pos, fire) -> None:
         if times[i] < totals[i]:
             continue
         from .inventory import ItemStack
-        result = ItemStack(CAMPFIRE_RECIPES.get(stack.item_id, stack.item_id), 1)
+        recipe = campfire_recipe(stack.item_id)
+        result = ItemStack(recipe[0] if recipe else stack.item_id, 1)
         fire.items[i] = None
         changed = True
         # Containers.dropItemStack: somewhere inside the block, a small upward push

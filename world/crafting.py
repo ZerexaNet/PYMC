@@ -1712,6 +1712,11 @@ class VanillaRecipeBook:
             path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "recipes.json")
         self.shaped: dict[tuple[int, int], list] = {}
         self.shapeless: dict[int, list] = {}
+        self.cooking: dict[str, dict[str, dict]] = {}     # type -> ingredient item -> recipe
+        self.stonecutting: dict[str, list] = {}            # ingredient item -> recipes
+        self.smithing_transform: list = []
+        self.smithing_trim: list = []
+        self.data: dict = {}
         self.loaded = False
         try:
             with open(path, "r", encoding="utf-8") as f:
@@ -1728,7 +1733,25 @@ class VanillaRecipeBook:
         for recipe in data.get("shapeless", []):
             ingredients = [frozenset(items) for items in recipe["ingredients"]]
             self.shapeless.setdefault(len(ingredients), []).append((ingredients, tuple(recipe["result"])))
+        for recipe in data.get("cooking", []):
+            by_item = self.cooking.setdefault(recipe["type"], {})
+            for item in recipe["ingredient"]:
+                by_item.setdefault(item, recipe)          # the first recipe (by id) wins
+        for recipe in data.get("stonecutting", []):
+            for item in recipe["ingredient"]:
+                self.stonecutting.setdefault(item, []).append(recipe)
+        self.smithing_transform = list(data.get("smithing_transform", []))
+        self.smithing_trim = list(data.get("smithing_trim", []))
+        self.data = data
         self.loaded = True
+
+    def cooking_recipe(self, kind: str, item_id: str):
+        """The smelting / blasting / smoking / campfire_cooking recipe for an item, or None."""
+        return self.cooking.get(kind, {}).get(item_id)
+
+    def stonecutting_recipes(self, item_id: str) -> list:
+        """Every stonecutting recipe whose ingredient accepts the item (in id order)."""
+        return list(self.stonecutting.get(item_id, ()))
 
     @staticmethod
     def _trim(pattern: list[str]) -> list[str]:
