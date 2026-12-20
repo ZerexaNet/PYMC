@@ -1,6 +1,5 @@
 {
  "F": [
-  "cartography_table",
   "chain_command_block",
   "command_block",
   "crafter",
@@ -8,7 +7,6 @@
   "deepslate_redstone_ore",
   "jigsaw",
   "lectern",
-  "loom",
   "redstone_ore",
   "repeating_command_block",
   "structure_block",
