@@ -717,6 +717,8 @@ class ContainerData:
                 self.items = [None] * 9
             elif self.type in BLOCK_ENTITY_SLOTS:
                 self.items = [None] * BLOCK_ENTITY_SLOTS[self.type]
+            elif self.type in _workstation_slots():
+                self.items = [None] * _workstation_slots()[self.type]   # inputs, then the result
             else:
                 self.items = [None] * 27
 
@@ -1056,10 +1058,21 @@ class CompoundContainer:
         return (self.parts[0][0], index) if index < size else (self.parts[1][0], index - size)
 
 
+def _workstation_slots() -> dict:
+    from .workstations import WORKSTATION_SLOTS
+    return WORKSTATION_SLOTS
+
+
+def is_menu_only(container_type: str) -> bool:
+    """Block entities that are not hopper inventories, and the stonecutter / grindstone / smithing
+    table menus (no block entity in vanilla): hoppers and comparators do not see them."""
+    return container_type in BLOCK_ENTITY_SLOTS or container_type in _workstation_slots()
+
+
 def container_view(x: int, y: int, z: int):
     """The inventory a player / hopper / comparator sees at a block: double chests are combined."""
     container = container_manager.get_container(x, y, z)
-    if container is not None and container.type in BLOCK_ENTITY_SLOTS:
+    if container is not None and is_menu_only(container.type):
         return None             # not an inventory for hoppers yet (see world/block_entities.py)
     halves = chest_halves(x, y, z)
     if halves is None:
@@ -1210,6 +1223,9 @@ def container_may_place(container, slot: int, item_id: str) -> bool:
     if getattr(container, "type", "") == "beacon":
         from .beacon import is_payment
         return is_payment(item_id)
+    if getattr(container, "type", "") in _workstation_slots():
+        from .workstations import may_place
+        return may_place(container, slot, item_id)
     return True
 
 
@@ -2251,6 +2267,8 @@ BLOCK_BEHAVIORS.update({"minecraft:" + (color + "_" if color else "") + "shulker
 
 from .simple_interactions import register as _register_simple  # noqa: E402
 _register_simple(BLOCK_BEHAVIORS)
+from .workstations import register as _register_workstations  # noqa: E402
+_register_workstations(BLOCK_BEHAVIORS)
 from .block_entity_behaviors import register as _register_block_entities  # noqa: E402
 _register_block_entities(BLOCK_BEHAVIORS)
 

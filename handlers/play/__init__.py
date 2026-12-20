@@ -469,8 +469,12 @@ async def _handle_close_container(conn: Connection, payload: bytes, server=None)
 
     from world.enchanting_window import return_inputs
     from world.beacon import return_payment
-    from world.inventory_interactions import _drop_stack
-    for stack in return_inputs(conn, window_id) + return_payment(conn):
+    from world.inventory_interactions import _drop_stack, _open_container
+    from world.workstations import is_workstation, return_inputs as return_workstation_inputs
+    opened = _open_container(conn, window_id)
+    workstation_left = return_workstation_inputs(conn, opened[1]) \
+        if opened is not None and opened[0] == 'block' and is_workstation(opened[1]) else []
+    for stack in return_inputs(conn, window_id) + return_payment(conn) + workstation_left:
         await _drop_stack(conn, server, stack, stack.count)
     conn._open_entity_container = None
     conn._open_window_id = None

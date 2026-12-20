@@ -291,8 +291,13 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
                 entity.vy = 0.12
                 await broadcast_entity_spawn(server, entity)
         else:
-            # Containers.dropContentsOnDestroy: the contents spill in every game mode
-            for item in container.items:
+            # Containers.dropContentsOnDestroy: the contents spill in every game mode. A menu's
+            # result slot is not an item yet (anvil, stonecutter, grindstone, smithing table).
+            from world.workstations import result_slot
+            result = 2 if container.type == "anvil" else result_slot(container.type)
+            for index, item in enumerate(container.items):
+                if index == result:
+                    continue
                 if item is not None and not item.is_empty:
                     entity = server.entity_manager.create_item(
                         x + 0.5, y + 0.5, z + 0.5,

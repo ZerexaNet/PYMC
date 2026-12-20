@@ -42,15 +42,15 @@ def _open_container(conn, window_id: int):
         container = getattr(conn, '_open_entity_container', None)
         return None if container is None else ('block', container)
 
-    from .block_behavior import BLOCK_ENTITY_SLOTS, container_manager, container_view
+    from .block_behavior import container_manager, container_view, is_menu_only
     pos = getattr(conn, '_open_container_pos', None)
     if pos is None:
         return None
     container = container_view(*pos)
     if container is None:
-        # menus of block entities that are not hopper inventories (beacon)
+        # menus that are not hopper inventories (beacon, stonecutter, grindstone, smithing table)
         container = container_manager.get_container(*pos)
-        if container is None or container.type not in BLOCK_ENTITY_SLOTS:
+        if container is None or not is_menu_only(container.type):
             return None
     return ('block', container)
 
@@ -94,6 +94,11 @@ def window_slot_location(conn, window_id: int, slot_idx: int, player_slot_mapper
     container_size = len(opened[1].items if opened[0] == 'block' else opened[1].ender_chest)
     if opened[0] == 'block' and getattr(opened[1], 'type', '') == 'anvil' and slot_idx == 2:
         return ('anvil_result', 0)              # take only; see world/enchanting_window.py
+    if opened[0] == 'block':
+        from .workstations import result_slot
+        result = result_slot(getattr(opened[1], 'type', ''))
+        if result is not None and slot_idx == result:
+            return ('menu_result', result)      # take only; see world/workstations.py
     if slot_idx < container_size:
         return (opened[0], slot_idx)
     if slot_idx < container_size + 27:
@@ -119,6 +124,9 @@ def _read_window_slot(conn, location):
     if kind == 'anvil_result':
         opened = _open_container(conn, getattr(conn, '_open_window_id', -1))
         return opened[1].items[2] if opened is not None and opened[0] == 'block' else None
+    if kind == 'menu_result':
+        opened = _open_container(conn, getattr(conn, '_open_window_id', -1))
+        return opened[1].items[idx] if opened is not None and opened[0] == 'block' else None
     opened = _open_container(conn, getattr(conn, '_open_window_id', -1))
     if opened is not None and opened[0] == 'block':
         return opened[1].items[idx]
@@ -132,8 +140,8 @@ def _write_window_slot(conn, location, item):
     if kind == 'player':
         conn.inventory_obj.set_slot(idx, item)
         return
-    if kind == 'craft_result':
-        return
+    if kind in ('craft_result', 'menu_result'):
+        return                  # result slots are only taken (see _click_result)
     if kind == 'anvil_result':
         # the result is only ever taken: placing items on it is refused
         if item is None:
@@ -168,6 +176,8 @@ def _slot_limit(conn, location, item) -> int:
 
 def _may_place(conn, location, item) -> bool:
     """Slot.mayPlace: block container slots can refuse items (world.block_behavior.container_may_place)."""
+    if location[0] in ('menu_result', 'anvil_result') and item is not None and not item.is_empty:
+        return False            # result slots never take items
     if item is None or item.is_empty or location[0] != 'block':
         return True
     opened = _open_container(conn, getattr(conn, '_open_window_id', -1))
@@ -175,6 +185,9 @@ def _may_place(conn, location, item) -> bool:
         return True
     from .block_behavior import container_may_place
     container = opened[1]
+    from .workstations import is_workstation, may_place_stack
+    if is_workstation(container):
+        return may_place_stack(container, location[1], item)     # the grindstone looks at enchantments
     owner_of = getattr(container, "owner_of", None)       # double chests: (pos, slot) of a part
     return container_may_place(container, location[1], item.item_id) if owner_of is None else True
 
@@ -384,6 +397,26 @@ def _click_shift(conn, window_id: int, location):
                 else:
                     inv.state_id += 1
                 return
+        from .workstations import is_workstation, quick_move_slots
+        if opened[0] == 'block' and is_workstation(opened[1]):
+            # StonecutterMenu / GrindstoneMenu / ItemCombinerMenu.quickMoveStack
+            targets = quick_move_slots(opened[1], item)
+            if targets is None:
+                order = list(range(0, 9)) if 9 <= idx <= 35 else list(range(9, 36))
+                _write_window_slot(conn, location, None)
+                if _insert_stack_into_slots(item, inv.slots, order) > 0:
+                    _write_window_slot(conn, location, item)
+                else:
+                    inv.state_id += 1
+                return
+            targets = [t for t in targets if _may_place(conn, ('block', t), item)]
+            if not targets:
+                return
+            _write_window_slot(conn, location, None)
+            left = _insert_stack_into_slots(item, dest, targets)
+            _write_window_slot(conn, location, item if left > 0 else None)
+            inv.state_id += 1
+            return
         if opened[0] == 'block' and not _may_place(conn, ('block', 0), item):
             return
         _write_window_slot(conn, location, None)
@@ -558,15 +591,19 @@ def _give_back_into(inv, leftovers: list):
     return give
 
 
-def _click_result(conn, window_id: int, mode: int, button: int, leftovers: list) -> bool:
+def _click_result(conn, window_id: int, mode: int, button: int, leftovers: list,
+                  current_result=None, take_result=None) -> bool:
     """
     Click on a crafting result slot (vanilla ResultSlot semantics):
       mode 0  take one craft onto the cursor (if it fits there)
       mode 1  shift: craft as many times as fit into the inventory
       mode 2  number key: craft once into an empty hotbar slot
       mode 4  Q / ctrl+Q: craft once (or as often as possible) and drop it
+    ``current_result(conn, window_id)`` / ``take_result(conn, window_id, give)`` default to the
+    crafting grid's; the stonecutter, grindstone and smithing table pass their own.
     """
-    from .crafting_window import current_result, take_result
+    if current_result is None or take_result is None:
+        from .crafting_window import current_result, take_result
     inv = conn.inventory_obj
     give = _give_back_into(inv, leftovers)
     result = current_result(conn, window_id)
@@ -720,6 +757,17 @@ async def handle_container_click(conn, payload: bytes, server, player_slot_mappe
                 return
     elif opened_now is not None and opened_now[0] == 'block' and getattr(opened_now[1], 'type', '') == 'enchanting_table':
         special = 'enchanting'
+    workstation = None
+    if opened_now is not None and opened_now[0] == 'block':
+        from .workstations import is_workstation, result_slot
+        if is_workstation(opened_now[1]):
+            workstation = opened_now[1]
+            if slot_idx == result_slot(workstation.type) and mode in (0, 1, 2, 4):
+                from . import workstations as ws
+                mutated = _click_result(conn, window_id, mode, button, leftovers,
+                                        current_result=lambda c, w: ws.current_result(workstation),
+                                        take_result=lambda c, w, give: ws.take_result(c, workstation))
+                mode = -1  # handled
 
     from .crafting_window import is_crafting_window, refresh_result
     grid_before = None
@@ -805,6 +853,13 @@ async def handle_container_click(conn, payload: bytes, server, player_slot_mappe
 
     if crafting:
         refresh_result(conn, window_id)
+    if workstation is not None:
+        from world.enchanting_window import send_properties
+        from .workstations import play_events, refresh as refresh_workstation
+        props = refresh_workstation(workstation)
+        if props:
+            await send_properties(conn, window_id, props)
+        await play_events(conn, server, workstation, conn._open_container_pos)
     if special is not None and window_id != 0:
         from world.enchanting_window import refresh, send_properties
         opened_after = _open_container(conn, window_id)

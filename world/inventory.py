@@ -503,6 +503,21 @@ SLOT_COMPONENT_STORED_ENCHANTMENTS = 23  # minecraft:stored_enchantments (enchan
 SLOT_COMPONENT_POTION_CONTENTS = 31      # minecraft:potion_contents
 SLOT_COMPONENT_CONTAINER = 52            # minecraft:container (ItemContainerContents: Slot list)
 SLOT_COMPONENT_LODESTONE_TRACKER = 44    # minecraft:lodestone_tracker (optional GlobalPos, tracked)
+SLOT_COMPONENT_TRIM = 35                 # minecraft:trim (ArmorTrim: material holder, pattern holder, bool)
+
+
+def _trim_payload(trim) -> bytes | None:
+    """ArmorTrim.STREAM_CODEC: trim_material and trim_pattern as registry references (id + 1)
+    into the registries sent during configuration, then show_in_tooltip."""
+    from protocol.data_types import write_boolean
+    from protocol.gamedata import registry_index
+    if not isinstance(trim, dict):
+        return None
+    material = registry_index("minecraft:trim_material").get(str(trim.get("material")))
+    pattern = registry_index("minecraft:trim_pattern").get(str(trim.get("pattern")))
+    if material is None or pattern is None:
+        return None
+    return write_varint(material + 1) + write_varint(pattern + 1) + write_boolean(bool(trim.get("show_in_tooltip", True)))
 
 
 def container_contents(stack) -> list:
@@ -628,6 +643,11 @@ def encode_slot_entry(item: ItemStack | None) -> bytes:
             components.extend(write_boolean(False))
         components.extend(write_boolean(bool(tracker.get("tracked", True))))
         component_count += 1
+    trim_data = _trim_payload(nbt.get("trim"))
+    if trim_data is not None:
+        components.extend(write_varint(SLOT_COMPONENT_TRIM))
+        components.extend(trim_data)
+        component_count += 1
     for key, component in (("enchantments", SLOT_COMPONENT_ENCHANTMENTS),
                            ("stored_enchantments", SLOT_COMPONENT_STORED_ENCHANTMENTS)):
         enchant_data = _enchantments_payload(nbt.get(key) or {})
@@ -713,6 +733,25 @@ def decode_slot_entry(data: bytes, offset: int = 0) -> tuple[ItemStack | None, i
                 tracker["pos"] = list(target)
             tracker["tracked"], offset = read_boolean(data, offset)
             nbt["lodestone_tracker"] = tracker
+        elif component_type == SLOT_COMPONENT_TRIM:
+            from protocol.data_types import read_boolean
+            from protocol.gamedata import synced_registries
+            material_ref, offset = read_varint(data, offset)
+            pattern_ref = 0
+            if material_ref:
+                pattern_ref, offset = read_varint(data, offset)
+            if not material_ref or not pattern_ref:
+                # an inline (direct) trim material or pattern: not parsed
+                offset = len(data)
+                removed_count = 0
+                break
+            show, offset = read_boolean(data, offset)
+            materials = synced_registries()["minecraft:trim_material"]
+            patterns = synced_registries()["minecraft:trim_pattern"]
+            if material_ref - 1 < len(materials) and pattern_ref - 1 < len(patterns):
+                nbt["trim"] = {"material": materials[material_ref - 1][0], "pattern": patterns[pattern_ref - 1][0]}
+                if not show:
+                    nbt["trim"]["show_in_tooltip"] = False
         elif component_type == SLOT_COMPONENT_POTION_CONTENTS:
             from protocol.data_types import read_boolean, read_int, read_string
             from world.potions import name_of_protocol_id
