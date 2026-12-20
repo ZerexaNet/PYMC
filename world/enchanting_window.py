@@ -123,7 +123,7 @@ def _take_levels(conn, levels: int):
 
 
 async def handle_enchant_button(conn, payload: bytes, server):
-    """Serverbound Enchant Item: the enchanting table's button (0-2)."""
+    """Serverbound Click Container Button: the enchanting table's offers (0-2), the stonecutter's recipes."""
     from protocol.data_types import read_ubyte, read_varint
     from world.inventory_interactions import _open_container, _sync_open_container
     window_id, offset = read_ubyte(payload, 0)
@@ -131,6 +131,14 @@ async def handle_enchant_button(conn, payload: bytes, server):
     if getattr(conn, "_open_window_id", None) != window_id:
         return
     opened = _open_container(conn, window_id)
+    if opened is not None and opened[0] == "block" and opened[1].type == "stonecutter":
+        # StonecutterMenu.clickMenuButton: pick a recipe, the result slot follows
+        from world.workstations import refresh as refresh_workstation, select_recipe
+        refresh_workstation(opened[1])
+        if select_recipe(opened[1], button):
+            await send_properties(conn, window_id, refresh_workstation(opened[1]))
+            await _sync_open_container(conn, window_id)
+        return
     if opened is None or opened[0] != "block" or opened[1].type != ENCHANT_TABLE:
         return
     container = opened[1]
