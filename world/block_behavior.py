@@ -668,6 +668,11 @@ class BlockBehavior:
 # Container System
 # --------------------------------------------------
 
+# block entities kept in the container store that are not inventories for hoppers or comparators
+# (world/block_entities.py): type -> slot count
+BLOCK_ENTITY_SLOTS = {"sign": 0, "hanging_sign": 0, "chiseled_bookshelf": 6, "decorated_pot": 1, "jukebox": 1}
+
+
 @dataclass
 class ContainerData:
     """Data for a block-based container."""
@@ -684,6 +689,7 @@ class ContainerData:
     enchant_seed: int = 0    # Enchanting table: seed of the offers (changes after each enchant)
     enchant_offers: list = field(default_factory=list)   # Enchanting table: current offers (not saved)
     anvil_cost: int = 0      # Anvil: levels the current result costs (not saved)
+    extra: dict = field(default_factory=dict)   # block entity data that is not items (sign text...), JSON-safe
 
     def __post_init__(self):
         if not self.items:
@@ -708,6 +714,8 @@ class ContainerData:
                 self.items = [None] * 3  # 0 left, 1 right, 2 result
             elif self.type == "dropper" or self.type == "dispenser":
                 self.items = [None] * 9
+            elif self.type in BLOCK_ENTITY_SLOTS:
+                self.items = [None] * BLOCK_ENTITY_SLOTS[self.type]
             else:
                 self.items = [None] * 27
 
@@ -724,6 +732,7 @@ class ContainerData:
             "brew_time": self.brew_time,
             "brew_fuel": self.brew_fuel,
             "enchant_seed": self.enchant_seed,
+            **({"extra": self.extra} if self.extra else {}),
         }
 
     @classmethod
@@ -740,6 +749,9 @@ class ContainerData:
         container.brew_time = int(data.get("brew_time", 0))
         container.brew_fuel = int(data.get("brew_fuel", 0))
         container.enchant_seed = int(data.get("enchant_seed", 0))
+        extra = data.get("extra")
+        if isinstance(extra, dict):
+            container.extra = extra
         return container
 
 
@@ -813,6 +825,8 @@ class ContainerManager:
         if not isinstance(raw_containers, dict):
             return False
         self.containers.clear()
+        from .block_entities import reset_index
+        reset_index()
         for key, raw in raw_containers.items():
             try:
                 parts = key.split(",")
@@ -1041,6 +1055,8 @@ class CompoundContainer:
 def container_view(x: int, y: int, z: int):
     """The inventory a player / hopper / comparator sees at a block: double chests are combined."""
     container = container_manager.get_container(x, y, z)
+    if container is not None and container.type in BLOCK_ENTITY_SLOTS:
+        return None             # not an inventory for hoppers yet (see world/block_entities.py)
     halves = chest_halves(x, y, z)
     if halves is None:
         if container is not None and not hasattr(container, "positions"):
@@ -1703,24 +1719,13 @@ class BedBehavior(BlockBehavior):
 
 
 class SignBehavior(BlockBehavior):
-    """Open sign editor."""
+    """Signs and hanging signs: SignBlock.useItemOn / useWithoutItem (world/block_entity_behaviors.py)."""
 
     @staticmethod
     async def on_use(conn, server, x: int, y: int, z: int,
                      face: int, hand: int) -> bool:
-        from protocol.data_types import write_varint, write_position
-
-        # Open Sign Editor (open_sign_entity, 0x34 in 1.21.1): position + is_front_text (bool)
-        from protocol.data_types import write_boolean
-        from protocol.packet_map import get_clientbound_packet
-        pid = get_clientbound_packet(getattr(conn, "protocol_version", 767), "open_sign_entity")
-        if pid is None:
-            return True
-        payload = bytearray()
-        payload.extend(write_position(x, y, z))
-        payload.extend(write_boolean(True))
-        await conn.send_packet(pid, bytes(payload))
-        return True
+        from .block_entity_behaviors import SIGN
+        return await SIGN.on_use(conn, server, x, y, z, face, hand)
 
     @staticmethod
     def is_interactive() -> bool:
@@ -1977,21 +1982,6 @@ class LavaBehavior(BlockBehavior):
         return 100.0
 
 
-class JukeboxBehavior(BlockBehavior):
-    """Jukebox - play/insert disc."""
-
-    @staticmethod
-    async def on_use(conn, server, x: int, y: int, z: int,
-                     face: int, hand: int) -> bool:
-        # Simplified: just acknowledge the interaction
-        # In a full implementation, we'd insert/play music discs
-        return True
-
-    @staticmethod
-    def is_interactive() -> bool:
-        return True
-
-
 # --------------------------------------------------
 # Block Behavior Registry
 # --------------------------------------------------
@@ -2230,7 +2220,6 @@ BLOCK_BEHAVIORS: dict[str, BlockBehavior] = {
     # Note Block
     "minecraft:note_block": NoteBlockBehavior(),
     # Jukebox
-    "minecraft:jukebox": JukeboxBehavior(),
     # Fluids
     "minecraft:water": WaterBehavior(),
     "minecraft:lava": LavaBehavior(),
@@ -2249,6 +2238,8 @@ BLOCK_BEHAVIORS.update({"minecraft:" + (color + "_" if color else "") + "shulker
 
 from .simple_interactions import register as _register_simple  # noqa: E402
 _register_simple(BLOCK_BEHAVIORS)
+from .block_entity_behaviors import register as _register_block_entities  # noqa: E402
+_register_block_entities(BLOCK_BEHAVIORS)
 
 _BY_SUFFIX = (("_trapdoor", TrapdoorBehavior()), ("_door", DoorBehavior()),
               ("_fence_gate", FenceGateBehavior()), ("_sign", SignBehavior()))

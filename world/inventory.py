@@ -502,6 +502,7 @@ SLOT_COMPONENT_ENCHANTMENTS = 9          # minecraft:enchantments (ItemEnchantme
 SLOT_COMPONENT_STORED_ENCHANTMENTS = 23  # minecraft:stored_enchantments (enchanted books)
 SLOT_COMPONENT_POTION_CONTENTS = 31      # minecraft:potion_contents
 SLOT_COMPONENT_CONTAINER = 52            # minecraft:container (ItemContainerContents: Slot list)
+SLOT_COMPONENT_LODESTONE_TRACKER = 44    # minecraft:lodestone_tracker (optional GlobalPos, tracked)
 
 
 def container_contents(stack) -> list:
@@ -615,6 +616,18 @@ def encode_slot_entry(item: ItemStack | None) -> bytes:
         for inner in contents:
             components.extend(encode_slot_entry(inner))
         component_count += 1
+    tracker = nbt.get("lodestone_tracker")
+    if isinstance(tracker, dict):
+        from protocol.data_types import write_boolean, write_position, write_string
+        components.extend(write_varint(SLOT_COMPONENT_LODESTONE_TRACKER))
+        target = tracker.get("pos")
+        if target is not None:
+            components.extend(write_boolean(True) + write_string(str(tracker.get("dimension", "minecraft:overworld")))
+                              + write_position(*target))
+        else:
+            components.extend(write_boolean(False))
+        components.extend(write_boolean(bool(tracker.get("tracked", True))))
+        component_count += 1
     for key, component in (("enchantments", SLOT_COMPONENT_ENCHANTMENTS),
                            ("stored_enchantments", SLOT_COMPONENT_STORED_ENCHANTMENTS)):
         enchant_data = _enchantments_payload(nbt.get(key) or {})
@@ -690,6 +703,16 @@ def decode_slot_entry(data: bytes, offset: int = 0) -> tuple[ItemStack | None, i
                 inner.append(stack)
             if any(i is not None for i in inner):
                 nbt["container"] = [None if i is None else i.to_dict() for i in inner]
+        elif component_type == SLOT_COMPONENT_LODESTONE_TRACKER:
+            from protocol.data_types import read_boolean, read_position, read_string
+            has_target, offset = read_boolean(data, offset)
+            tracker = {}
+            if has_target:
+                tracker["dimension"], offset = read_string(data, offset)
+                target, offset = read_position(data, offset)
+                tracker["pos"] = list(target)
+            tracker["tracked"], offset = read_boolean(data, offset)
+            nbt["lodestone_tracker"] = tracker
         elif component_type == SLOT_COMPONENT_POTION_CONTENTS:
             from protocol.data_types import read_boolean, read_int, read_string
             from world.potions import name_of_protocol_id

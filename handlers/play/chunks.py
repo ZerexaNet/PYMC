@@ -283,6 +283,9 @@ async def _send_prebuilt_chunk(conn: Connection, chunk_x: int, chunk_z: int,
     chunk_pid = conn.version_handler.get_packet_id("chunk_data") if conn.version_handler else 0x27
     if chunk_pid is not None:
         await conn.send_packet(chunk_pid, payload)
+        # the chunk packet's block entity list is empty: sign text and pot items follow it
+        from world.block_entities import send_chunk_block_entities
+        await send_chunk_block_entities(conn, chunk_x, chunk_z)
 
 
 async def _send_versioned_chunk(conn: Connection, chunk_x: int, chunk_z: int,

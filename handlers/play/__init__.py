@@ -309,6 +309,9 @@ async def handle_play(conn: Connection, packet_id: int, payload: bytes,
         await _handle_arm_animation(conn, payload, server)
     elif name == "player_abilities":
         _handle_player_abilities(conn, payload)
+    elif name == "update_sign":
+        from world.block_entity_behaviors import handle_update_sign
+        await handle_update_sign(conn, payload, server)
     elif name == "use_item":
         from handlers.play.effects import handle_use_item
         await handle_use_item(conn, payload, server)
