@@ -2278,6 +2278,8 @@ from .lectern import register as _register_lectern  # noqa: E402
 _register_lectern(BLOCK_BEHAVIORS)
 from .crafter import register as _register_crafter  # noqa: E402
 _register_crafter(BLOCK_BEHAVIORS)
+from .random_ticks import register as _register_random_ticks  # noqa: E402
+_register_random_ticks(BLOCK_BEHAVIORS)
 
 _BY_SUFFIX = (("_trapdoor", TrapdoorBehavior()), ("_door", DoorBehavior()),
               ("_fence_gate", FenceGateBehavior()), ("_sign", SignBehavior()))

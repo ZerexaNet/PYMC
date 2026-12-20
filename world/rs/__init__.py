@@ -83,8 +83,13 @@ class RedstoneEngine:
 
     # ------------------------------------------------------ external changes
 
-    def on_block_change(self, x: int, y: int, z: int, old_block, new_block):
-        """A block was set by something else (placing, breaking, commands, explosions)."""
+    def on_block_change(self, x: int, y: int, z: int, old_block, new_block, by_player: bool = True,
+                        flags: int = 3):
+        """A block was set by something else (placing, breaking, commands, explosions).
+
+        ``flags`` are vanilla Level.setBlock flags: neighbour updates (and the analog
+        output update) only run with UPDATE_NEIGHBORS (1); shape updates run unless
+        UPDATE_KNOWN_SHAPE (16) is set. Random ticks grow crops with flag 2."""
         level = self.level
         pos = (int(x), int(y), int(z))
         level._chunks.clear()
@@ -107,15 +112,17 @@ class RedstoneEngine:
             if level.get(pos) == state:
                 reg.get(name_of(state)).on_place(level, state, pos, old, False)
             if level.get(pos) == state:
-                level.update_neighbors_at(pos, name_of(old))
                 behaviour = reg.get(name_of(state))
-                if behaviour.has_analog_output(state):
-                    level.update_neighbour_for_output_signal(pos, name_of(state))
-                reg.get(name_of(old)).update_indirect_neighbour_shapes(level, old, pos, UPDATE_CLIENTS, 511)
-                level.update_neighbour_shapes(state, pos, UPDATE_CLIENTS)
-                behaviour.update_indirect_neighbour_shapes(level, state, pos, UPDATE_CLIENTS, 511)
+                if flags & 1:
+                    level.update_neighbors_at(pos, name_of(old))
+                    if behaviour.has_analog_output(state):
+                        level.update_neighbour_for_output_signal(pos, name_of(state))
+                if not flags & 16:
+                    reg.get(name_of(old)).update_indirect_neighbour_shapes(level, old, pos, UPDATE_CLIENTS, 511)
+                    level.update_neighbour_shapes(state, pos, UPDATE_CLIENTS)
+                    behaviour.update_indirect_neighbour_shapes(level, state, pos, UPDATE_CLIENTS, 511)
                 placed_by = getattr(behaviour, "on_placed_by_player", None)
-                if placed_by is not None and state:
+                if placed_by is not None and state and by_player:
                     placed_by(level, state, pos)
         except RecursionError:
             logger.warning(f"Redstone update chain too deep after change at {pos}")

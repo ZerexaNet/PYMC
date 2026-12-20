@@ -248,6 +248,11 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
         return
 
     current = _get_block_at(server, x, y, z)
+    if status == 0 and conn.gamemode == "survival" and _within_reach(conn, x, y, z):
+        # ServerPlayerGameMode START_DESTROY_BLOCK -> BlockState.attack (RedStoneOreBlock lights up)
+        from world.random_ticks import light_redstone_ore
+        if await light_redstone_ore(server, x, y, z):
+            current = _get_block_at(server, x, y, z)
     block_name, _ = STATE_ID_TO_BLOCK.get(current or 0, ("minecraft:air", {}))
     hardness = get_block_hardness(block_name)
 

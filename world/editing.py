@@ -83,6 +83,8 @@ def _save_dirty_chunks(
     server,
     chunk_cache: dict[tuple[int, int], list[list[list[int]]]],
     dirty_chunks: set[tuple[int, int]],
+    flags: int = 3,
+    by_player: bool = True,
 ):
     for chunk_x, chunk_z in dirty_chunks:
         chunk_blocks = chunk_cache[(chunk_x, chunk_z)]
@@ -90,7 +92,10 @@ def _save_dirty_chunks(
         chunk_biomes = (biome_sampler.build_chunk_biome_sections(chunk_x, chunk_z, chunk_blocks)
                         if biome_sampler is not None else None)
         server.world_storage.save_generated_chunk(chunk_x, chunk_z, chunk_blocks, chunk_biomes)
-    _notify_redstone(server, chunk_cache.pop(_CHANGES, None))
+    from .random_ticks import invalidate
+    for chunk_x, chunk_z in dirty_chunks:
+        invalidate(server, chunk_x, chunk_z)
+    _notify_redstone(server, chunk_cache.pop(_CHANGES, None), flags, by_player)
 
 
 # every edit made through this module, as (x, y, z, old, new), so the redstone
@@ -99,7 +104,7 @@ _CHANGES = "__changes__"
 NOTIFY_LIMIT = 32768
 
 
-def _notify_redstone(server, changes):
+def _notify_redstone(server, changes, flags: int = 3, by_player: bool = True):
     engine = getattr(server, "redstone_engine", None)
     if engine is None or not changes:
         return
@@ -111,7 +116,10 @@ def _notify_redstone(server, changes):
                 invalidate(cx, cz)
         return
     for x, y, z, old, new in changes:
-        engine.on_block_change(x, y, z, old, new)
+        if flags == 3 and by_player:
+            engine.on_block_change(x, y, z, old, new)
+        else:
+            engine.on_block_change(x, y, z, old, new, by_player=by_player, flags=flags)
 
 
 def _set_block_in_cache(
@@ -159,12 +167,15 @@ def _get_block_from_cache(
     return int(chunk_blocks[y - MIN_Y][local_z][local_x])
 
 
-def set_world_block(server, x: int, y: int, z: int, block_state: int) -> set[tuple[int, int]]:
+def set_world_block(server, x: int, y: int, z: int, block_state: int, flags: int = 3,
+                    by_player: bool = True) -> set[tuple[int, int]]:
+    """Set one block. ``flags`` are vanilla Level.setBlock flags passed to the
+    redstone engine (3 = neighbour and shape updates, 2 = shape updates only)."""
     chunk_cache: dict[tuple[int, int], list[list[list[int]]]] = {}
     dirty_chunks: set[tuple[int, int]] = set()
     if not _set_block_in_cache(server, chunk_cache, dirty_chunks, x, y, z, block_state):
         return set()
-    _save_dirty_chunks(server, chunk_cache, dirty_chunks)
+    _save_dirty_chunks(server, chunk_cache, dirty_chunks, flags=flags, by_player=by_player)
     return dirty_chunks
 
 

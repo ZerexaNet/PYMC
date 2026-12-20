@@ -28,7 +28,7 @@ from .core import name_of
 
 logger = logging.getLogger("PyMC.红石")
 
-ABI_VERSION = 8
+ABI_VERSION = 9
 
 LOAD_CHUNK = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_uint16))
 CONTAINER_SIGNAL = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
@@ -98,7 +98,7 @@ def _declare(lib):
                  "vrs_export_ticks", "vrs_export_comparators"):
         getattr(lib, name).argtypes = [i32p, i]
     lib.vrs_tick_hoppers.argtypes = [i32p, i]
-    lib.vrs_block_changed.argtypes = [i, i, i, i, i, i]
+    lib.vrs_block_changed.argtypes = [i, i, i, i, i, i, i]
     lib.vrs_game_time.restype = ctypes.c_int64
     lib.vrs_set_game_time.argtypes = [ctypes.c_int64]
     lib.vrs_block_index.argtypes = [ctypes.c_char_p]
@@ -571,14 +571,15 @@ class NativeRedstoneEngine(RedstoneEngine):
             return []
         return [pos for pos, c in container_manager.containers.items() if c.type == "hopper"]
 
-    def on_block_change(self, x: int, y: int, z: int, old_block, new_block, by_player: bool = True):
+    def on_block_change(self, x: int, y: int, z: int, old_block, new_block, by_player: bool = True,
+                        flags: int = 3):
         old, new = int(old_block or 0), int(new_block or 0)
         storage = getattr(self.server, "world_storage", None)
         if storage is not None:
             chunk = storage.load_generated_chunk(int(x) >> 4, int(z) >> 4)
             if chunk is not None:
                 new = int(chunk[int(y) + 64][int(z) & 15][int(x) & 15])
-        if not self.lib.vrs_block_changed(int(x), int(y), int(z), old, new, 1 if by_player else 0):
+        if not self.lib.vrs_block_changed(int(x), int(y), int(z), old, new, 1 if by_player else 0, int(flags)):
             logger.warning(f"Native redstone update failed after change at {(x, y, z)}")
         self._finish_step()
 
@@ -666,8 +667,10 @@ class NativeRedstoneEngine(RedstoneEngine):
                         continue
                     chunks[key] = chunk
                 chunk[y + 64][z & 15][x & 15] = state
+            from world.random_ticks import invalidate
             for (cx, cz), chunk in chunks.items():
                 storage.save_generated_chunk(cx, cz, chunk)
+                invalidate(self.server, cx, cz)
         self.visual_updates.extend((x, y, z, s) for (x, y, z), s in final.items())
 
     def drain_block_actions(self) -> list:
