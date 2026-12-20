@@ -132,6 +132,10 @@ async def handle_enchant_button(conn, payload: bytes, server):
     if getattr(conn, "_open_window_id", None) != window_id:
         return
     opened = _open_container(conn, window_id)
+    if opened is not None and opened[0] == "lectern":
+        from world.lectern import handle_button
+        await handle_button(conn, server, opened[1], button)
+        return
     if opened is not None and opened[0] == "block" and opened[1].type in ("stonecutter", "loom"):
         # StonecutterMenu / LoomMenu.clickMenuButton: pick a recipe or pattern, the result slot follows
         from world.workstations import refresh as refresh_workstation, select_button

@@ -89,7 +89,7 @@ _PROBE_ITEM = {
     "lava_cauldron": "bucket", "powder_snow_cauldron": "bucket", "end_portal_frame": "ender_eye",
     "lodestone": "compass", "composter": "wheat_seeds", "respawn_anchor": "glowstone", "campfire": "beef",
     "soul_campfire": "beef", "jukebox": "music_disc_13", "bee_nest": "shears", "beehive": "shears",
-    "chiseled_bookshelf": "book", "flower_pot": "poppy", "vault": "trial_key",
+    "chiseled_bookshelf": "book", "flower_pot": "poppy", "vault": "trial_key", "lectern": "writable_book",
 }
 _PROBE_PROPS = {"sweet_berry_bush": {"age": "3"}, "cave_vines": {"berries": "true"},
                 "cave_vines_plant": {"berries": "true"}, "bee_nest": {"honey_level": "5"},

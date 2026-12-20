@@ -197,6 +197,10 @@ async def on_block_entity_placed(conn, server, name: str, pos) -> None:
 async def on_block_entity_removed(server, name: str, pos, entity) -> None:
     """Removal side effects other than dropping the items: a jukebox stops its song, a beacon
     plays its deactivation sound (BeaconBlockEntity.setRemoved)."""
+    if entity is not None and entity.type == "lectern":
+        from .lectern import _close_for, _viewers
+        for viewer in _viewers(server, pos):           # LecternMenu.stillValid fails
+            await _close_for(viewer)
     if entity is not None and entity.type == "beacon" and hasattr(server, "play_sound"):
         await server.play_sound(pos, "minecraft:block.beacon.deactivate", 1.0, 1.0, 4)
     if entity is not None and entity.type == "jukebox" and any(i is not None and not i.is_empty

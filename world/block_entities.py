@@ -37,7 +37,7 @@ def block_entity_type(block_name: str) -> str | None:
         return "hanging_sign"
     if short.endswith("_sign"):
         return "sign"
-    if short in ("chiseled_bookshelf", "decorated_pot", "jukebox", "beacon"):
+    if short in ("chiseled_bookshelf", "decorated_pot", "jukebox", "beacon", "lectern"):
         return short
     if short in ("campfire", "soul_campfire"):
         return "campfire"

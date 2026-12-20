@@ -42,6 +42,13 @@ def _open_container(conn, window_id: int):
         container = getattr(conn, '_open_entity_container', None)
         return None if container is None else ('block', container)
 
+    if kind == 'lectern':
+        # LecternMenu: the book slot only, no player inventory slots (world/lectern.py)
+        from .block_behavior import container_manager
+        pos = getattr(conn, '_open_container_pos', None)
+        container = container_manager.get_container(*pos) if pos is not None else None
+        return None if container is None else ('lectern', container)
+
     from .block_behavior import container_manager, container_view, is_menu_only
     pos = getattr(conn, '_open_container_pos', None)
     if pos is None:
@@ -677,6 +684,9 @@ def _window_contents(conn, window_id: int):
     if window_id == 0:
         from .inventory import player_window_slots
         return player_window_slots(inv)
+    opened = _open_container(conn, window_id)
+    if opened is not None and opened[0] == 'lectern':
+        return list(opened[1].items[:1])
     slots = _container_slots(conn, window_id)
     if slots is None:
         return None
@@ -709,6 +719,10 @@ async def handle_container_click(conn, payload: bytes, server, player_slot_mappe
         return
 
     if window_id != 0 and _open_container(conn, window_id) is None:
+        return
+    if window_id != 0 and _open_container(conn, window_id)[0] == 'lectern':
+        # the lectern screen has no slots to click (LecternMenu.quickMoveStack moves nothing)
+        await _sync_open_container(conn, window_id)
         return
 
     # 与原版一致: 状态序号不一致时仍然处理点击, 之后发送完整状态纠正客户端
