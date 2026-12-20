@@ -157,6 +157,8 @@ def _handle_held_item_slot(conn: Connection, payload: bytes):
 
 async def _notify_block_inside(conn: Connection, server):
     """Pressure plates and similar: tell the redstone engine which block the player stands in."""
+    from world.random_ticks import on_step
+    await on_step(conn, server)
     engine = getattr(server, "redstone_engine", None)
     if engine is None or getattr(conn, "gamemode", "") == "spectator":
         return

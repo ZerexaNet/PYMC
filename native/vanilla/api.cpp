@@ -35,7 +35,7 @@ static std::recursive_mutex M;
 
 static Pos P(int x, int y, int z) { return Pos{x, y, z}; }
 
-VRS_API int vrs_version() { return 8; }
+VRS_API int vrs_version() { return 9; }
 
 // Light: opacity/emission tables by state id (set once), then one call per chunk.
 VRS_API void vrs_light_set_tables(const uint8_t* opacity, const uint8_t* emission, int n) {
@@ -213,7 +213,8 @@ VRS_API int64_t vrs_game_time() { LOCK; return G->game_time; }
 VRS_API void vrs_set_game_time(int64_t t) { LOCK; G->game_time = t; }
 
 // A block was set by something else (placing, breaking, commands, explosions).
-VRS_API int vrs_block_changed(int x, int y, int z, int old, int state, int by_player) {
+// flags: vanilla Level.setBlock flags (1 neighbour updates, 16 skip shape updates)
+VRS_API int vrs_block_changed(int x, int y, int z, int old, int state, int by_player, int flags) {
     LOCK;
     return guarded([&] {
         Level& L = *G;
@@ -230,12 +231,16 @@ VRS_API int vrs_block_changed(int x, int y, int z, int old, int state, int by_pl
         L.beh(old).on_remove(L, old, pos, state, false);
         if (L.get(pos) == state) L.beh(state).on_place(L, state, pos, old, false);
         if (L.get(pos) == state) {
-            L.update_neighbors_at(pos, L.bidx(old));
             Behavior& b = L.beh(state);
-            if (b.has_analog_output(state)) L.update_neighbour_for_output_signal(pos, L.bidx(state));
-            L.beh(old).update_indirect_neighbour_shapes(L, old, pos, UPDATE_CLIENTS, 511);
-            L.update_neighbour_shapes(state, pos, UPDATE_CLIENTS);
-            b.update_indirect_neighbour_shapes(L, state, pos, UPDATE_CLIENTS, 511);
+            if (flags & 1) {
+                L.update_neighbors_at(pos, L.bidx(old));
+                if (b.has_analog_output(state)) L.update_neighbour_for_output_signal(pos, L.bidx(state));
+            }
+            if (!(flags & 16)) {
+                L.beh(old).update_indirect_neighbour_shapes(L, old, pos, UPDATE_CLIENTS, 511);
+                L.update_neighbour_shapes(state, pos, UPDATE_CLIENTS);
+                b.update_indirect_neighbour_shapes(L, state, pos, UPDATE_CLIENTS, 511);
+            }
             if (state && by_player) b.on_placed_by_player(L, state, pos);
         }
     });

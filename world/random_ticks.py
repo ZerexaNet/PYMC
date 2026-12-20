@@ -1,0 +1,479 @@
+"""Random ticks (block audit batch 2a).
+
+Follows 1.21.1 ServerChunkCache.tickChunks / ServerLevel.tickChunk:
+
+* A chunk is ticked when a non-spectator player is within 128 blocks of its
+  centre (ChunkMap.playerIsCloseEnoughForSpawning: horizontal distance squared
+  < 16384) and the chunk is loaded. Vanilla also needs it to be within the
+  simulation distance; PyMC uses "loaded by that player" for that.
+* Each 16x16x16 section of such a chunk gets ``randomTickSpeed`` (gamerule,
+  default 3) positions from Level.getBlockRandomPos, a 32-bit LCG
+  (``v = v * 3 + 1013904223``) shared by the whole level, and the block there
+  gets its randomTick if it is randomly ticking.
+
+The randomTick of each block follows its 1.21.1 class (CropBlock, BeetrootBlock,
+TorchflowerCropBlock, FarmBlock, StemBlock, CocoaBlock, NetherWartBlock,
+SweetBerryBushBlock, RedStoneOreBlock). Growth is written with setBlock flag 2,
+like vanilla: the client and neighbour shape updates (observers) see it, but no
+neighbour block updates are sent. Fruits, farmland turning to dirt and redstone
+ore use flag 3.
+
+Not covered here: fluid random ticks (lava starting fires), ice and snow,
+weather (lightning is elsewhere), and the blocks of batch 2a-2 (sugar cane,
+cactus, kelp, vines, bamboo).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import random
+from functools import lru_cache
+
+SECTION_COUNT = 24          # y -64 .. 319
+MIN_Y = -64
+PLAYER_RANGE_SQ = 16384.0   # ChunkMap.playerIsCloseEnoughForSpawning
+UPDATE_ALL = 3
+UPDATE_CLIENTS = 2
+
+_rng = random.Random()
+
+
+# ---------------------------------------------------------------- data helpers
+
+def _name_props(state):
+    from .chunk_io import STATE_ID_TO_BLOCK
+    return STATE_ID_TO_BLOCK.get(state or 0, ("minecraft:air", {}))
+
+
+def _with(state, **props) -> int:
+    from .rs.core import with_props
+    return with_props(state, **props)
+
+
+def _default(name: str) -> int:
+    from .chunk_io import BLOCK_NAME_TO_DEFAULT_STATE
+    return BLOCK_NAME_TO_DEFAULT_STATE[name]
+
+
+@lru_cache(maxsize=None)
+def block_tag(tag: str) -> frozenset[str]:
+    """A block tag from tags_767.json as block names."""
+    from protocol.gamedata import load_data
+    from .chunk_io import _find_blocks_json
+    with open(_find_blocks_json(), "r", encoding="utf-8") as f:
+        by_id = {block["id"]: "minecraft:" + block["name"] for block in json.load(f)}
+    return frozenset(by_id[i] for i in load_data("tags_767.json")["minecraft:block"][tag])
+
+
+@lru_cache(maxsize=1)
+def _motion_passable() -> frozenset[int]:
+    from .block_shapes import no_collision_states
+    return no_collision_states()
+
+
+# ---------------------------------------------------------------- the level view
+
+class _Level:
+    """The world as a random tick sees it: block reads, setBlock with flags, light."""
+
+    def __init__(self, server, stamp: int):
+        self.server = server
+        self.stamp = stamp
+        self.changes: list[tuple[int, int, int, int]] = []
+        self.spawned: list = []
+
+    def get(self, x, y, z) -> int:
+        if y < MIN_Y or y > 319:
+            return 0
+        from .editing import get_world_block
+        return get_world_block(self.server, x, y, z) or 0
+
+    def name(self, x, y, z) -> str:
+        return _name_props(self.get(x, y, z))[0]
+
+    def set(self, x, y, z, state, flags) -> None:
+        from .editing import set_world_block
+        if set_world_block(self.server, x, y, z, state, flags=flags, by_player=False) and flags & 2:
+            self.changes.append((x, y, z, state))
+
+    def raw_brightness(self, x, y, z) -> int:
+        """Level.getRawBrightness(pos, 0): max(sky, block) light."""
+        from .spawning import _light_at
+        light = _light_at(self.server, x, y, z, self.stamp)
+        return 0 if light is None else max(light)
+
+    def is_raining_at(self, x, y, z) -> bool:
+        """Level.isRainingAt, without the biome check: rain and nothing that blocks
+        motion (or holds fluid) above."""
+        if getattr(self.server, "weather", "clear") not in ("rain", "thunder"):
+            return False
+        passable = _motion_passable()
+        for yy in range(y, 320):
+            state = self.get(x, yy, z)
+            if state and (state not in passable or _has_fluid(state)):
+                return False
+        return True
+
+
+def _has_fluid(state) -> bool:
+    name, props = _name_props(state)
+    return name in _WATER_BLOCKS or name == "minecraft:lava" or props.get("waterlogged") == "true"
+
+
+_WATER_BLOCKS = frozenset({"minecraft:water", "minecraft:bubble_column", "minecraft:kelp",
+                           "minecraft:kelp_plant", "minecraft:seagrass", "minecraft:tall_seagrass"})
+
+
+def _is_water(state) -> bool:
+    """FluidTags.WATER at a block: water, blocks that are always water, waterlogged."""
+    name, props = _name_props(state)
+    return name in _WATER_BLOCKS or props.get("waterlogged") == "true"
+
+
+# ---------------------------------------------------------------- crops
+
+_CROPS = {   # block -> (max age, beetroot-style 1/3 skip, state at max age or None)
+    "minecraft:wheat": (7, False), "minecraft:carrots": (7, False), "minecraft:potatoes": (7, False),
+    "minecraft:beetroots": (3, True), "minecraft:torchflower_crop": (2, True),
+}
+
+
+def growth_speed(level: _Level, name: str, x, y, z) -> float:
+    """CropBlock.getGrowthSpeed: farmland below (moist counts triple, the centre
+    fully, the 8 around a quarter), halved when the same crop grows on both axes
+    or on a diagonal."""
+    speed = 1.0
+    for dx in (-1, 0, 1):
+        for dz in (-1, 0, 1):
+            below, props = _name_props(level.get(x + dx, y - 1, z + dz))
+            value = 0.0
+            if below == "minecraft:farmland":
+                value = 3.0 if int(props.get("moisture", "0")) > 0 else 1.0
+            if dx or dz:
+                value /= 4.0
+            speed += value
+    west, east = level.name(x - 1, y, z) == name, level.name(x + 1, y, z) == name
+    north, south = level.name(x, y, z - 1) == name, level.name(x, y, z + 1) == name
+    if (west or east) and (north or south):
+        speed /= 2.0
+    elif (level.name(x - 1, y, z - 1) == name or level.name(x + 1, y, z - 1) == name
+          or level.name(x + 1, y, z + 1) == name or level.name(x - 1, y, z + 1) == name):
+        speed /= 2.0
+    return speed
+
+
+def _crop_tick(level: _Level, state, x, y, z, rng) -> None:
+    name, props = _name_props(state)
+    max_age, skip_third = _CROPS[name]
+    if skip_third and rng.randrange(3) == 0:
+        return
+    if level.raw_brightness(x, y, z) < 9:
+        return
+    age = int(props.get("age", "0"))
+    if age >= max_age:
+        return
+    speed = growth_speed(level, name, x, y, z)
+    if rng.randrange(int(25.0 / speed) + 1) == 0:
+        if name == "minecraft:torchflower_crop" and age + 1 == max_age:
+            level.set(x, y, z, _default("minecraft:torchflower"), UPDATE_CLIENTS)
+        else:
+            level.set(x, y, z, _with(state, age=str(age + 1)), UPDATE_CLIENTS)
+
+
+_STEMS = {"minecraft:melon_stem": ("minecraft:melon", "minecraft:attached_melon_stem"),
+          "minecraft:pumpkin_stem": ("minecraft:pumpkin", "minecraft:attached_pumpkin_stem")}
+_HORIZONTAL = (("north", 0, -1), ("east", 1, 0), ("south", 0, 1), ("west", -1, 0))  # Direction.Plane.HORIZONTAL
+
+
+def _stem_tick(level: _Level, state, x, y, z, rng) -> None:
+    name, props = _name_props(state)
+    if level.raw_brightness(x, y, z) < 9:
+        return
+    if rng.randrange(int(25.0 / growth_speed(level, name, x, y, z)) + 1) != 0:
+        return
+    age = int(props.get("age", "0"))
+    if age < 7:
+        level.set(x, y, z, _with(state, age=str(age + 1)), UPDATE_CLIENTS)
+        return
+    facing, dx, dz = _HORIZONTAL[rng.randrange(4)]
+    tx, tz = x + dx, z + dz
+    below = level.name(tx, y - 1, tz)
+    if level.get(tx, y, tz) == 0 and (below == "minecraft:farmland" or below in block_tag("minecraft:dirt")):
+        fruit, attached = _STEMS[name]
+        level.set(tx, y, tz, _default(fruit), UPDATE_ALL)
+        level.set(x, y, z, _with(_default(attached), facing=facing), UPDATE_ALL)
+
+
+def _cocoa_tick(level: _Level, state, x, y, z, rng) -> None:
+    if rng.randrange(5) == 0:
+        age = int(_name_props(state)[1].get("age", "0"))
+        if age < 2:
+            level.set(x, y, z, _with(state, age=str(age + 1)), UPDATE_CLIENTS)
+
+
+def _nether_wart_tick(level: _Level, state, x, y, z, rng) -> None:
+    age = int(_name_props(state)[1].get("age", "0"))
+    if age < 3 and rng.randrange(10) == 0:
+        level.set(x, y, z, _with(state, age=str(age + 1)), UPDATE_CLIENTS)
+
+
+def _sweet_berry_tick(level: _Level, state, x, y, z, rng) -> None:
+    age = int(_name_props(state)[1].get("age", "0"))
+    if age < 3 and rng.randrange(5) == 0 and level.raw_brightness(x, y + 1, z) >= 9:
+        level.set(x, y, z, _with(state, age=str(age + 1)), UPDATE_CLIENTS)
+
+
+# ---------------------------------------------------------------- farmland
+
+def _near_water(level: _Level, x, y, z) -> bool:
+    """FarmBlock.isNearWater: water within 4 blocks horizontally, at y or y + 1."""
+    for dy in (0, 1):
+        for dx in range(-4, 5):
+            for dz in range(-4, 5):
+                if _is_water(level.get(x + dx, y + dy, z + dz)):
+                    return True
+    return False
+
+
+_FARMLAND_ONLY = frozenset({"minecraft:wheat", "minecraft:carrots", "minecraft:potatoes",
+                            "minecraft:beetroots", "minecraft:torchflower_crop", "minecraft:pitcher_crop",
+                            "minecraft:melon_stem", "minecraft:pumpkin_stem",
+                            "minecraft:attached_melon_stem", "minecraft:attached_pumpkin_stem"})
+
+
+def turn_to_dirt(level: _Level, x, y, z) -> None:
+    """FarmBlock.turnToDirt (setBlockAndUpdate). A crop on top can no longer stay
+    (CropBlock.mayPlaceOn needs farmland) and breaks with its drops."""
+    level.set(x, y, z, _default("minecraft:dirt"), UPDATE_ALL)
+    above = level.get(x, y + 1, z)
+    if _name_props(above)[0] in _FARMLAND_ONLY:
+        _destroy(level, x, y + 1, z, above)
+
+
+def _destroy(level: _Level, x, y, z, state) -> None:
+    """Level.destroyBlock(pos, true): drops from the loot table, then air."""
+    from .block_behavior import get_block_drops
+    name, props = _name_props(state)
+    level.set(x, y, z, 0, UPDATE_ALL)
+    manager = getattr(level.server, "entity_manager", None)
+    if manager is None:
+        return
+    for stack in get_block_drops(name, None, props, check_tool=False):
+        # Block.popResource: a random point in the middle half of the block
+        ex, ey, ez = (c + 0.25 + _rng.random() * 0.5 for c in (x, y, z))
+        level.spawned.append(manager.create_item(ex, ey - 0.125, ez, item_name=stack.item_id,
+                                                 count=stack.count, stack=stack))
+
+
+def _farmland_tick(level: _Level, state, x, y, z, rng) -> None:
+    moisture = int(_name_props(state)[1].get("moisture", "0"))
+    if not _near_water(level, x, y, z) and not level.is_raining_at(x, y + 1, z):
+        if moisture > 0:
+            level.set(x, y, z, _with(state, moisture=str(moisture - 1)), UPDATE_CLIENTS)
+        elif level.name(x, y + 1, z) not in block_tag("minecraft:maintains_farmland"):
+            turn_to_dirt(level, x, y, z)
+    elif moisture < 7:
+        level.set(x, y, z, _with(state, moisture="7"), UPDATE_CLIENTS)
+
+
+# ---------------------------------------------------------------- redstone ore
+
+REDSTONE_ORES = frozenset({"minecraft:redstone_ore", "minecraft:deepslate_redstone_ore"})
+
+
+def _redstone_ore_tick(level: _Level, state, x, y, z, rng) -> None:
+    if _name_props(state)[1].get("lit") == "true":
+        level.set(x, y, z, _with(state, lit="false"), UPDATE_ALL)
+
+
+async def light_redstone_ore(server, x, y, z) -> bool:
+    """RedStoneOreBlock.interact: lit = true (flag 3). True if it was unlit ore."""
+    from .editing import get_world_block, set_world_block
+    state = get_world_block(server, x, y, z)
+    name, props = _name_props(state)
+    if name not in REDSTONE_ORES or props.get("lit") == "true":
+        return False
+    lit = _with(state, lit="true")
+    set_world_block(server, x, y, z, lit, by_player=False)
+    from handlers.play.blocks import _broadcast_block_change
+    await _broadcast_block_change(server, x, y, z, lit)
+    return True
+
+
+async def on_step(conn, server) -> None:
+    """RedStoneOreBlock.stepOn: an entity on the ore that is not sneaking
+    (isSteppingCarefully) lights it. The block is Entity.getOnPos: 0.2 below the feet."""
+    if not getattr(conn, "on_ground", False) or getattr(conn, "sneaking", False) \
+            or getattr(conn, "gamemode", "") == "spectator":
+        return
+    x, y, z = math.floor(conn.x), math.floor(conn.y - 0.2), math.floor(conn.z)
+    await light_redstone_ore(server, x, y, z)
+
+
+# ---------------------------------------------------------------- dispatch
+
+_TICKERS = {
+    "minecraft:farmland": _farmland_tick,
+    "minecraft:melon_stem": _stem_tick, "minecraft:pumpkin_stem": _stem_tick,
+    "minecraft:cocoa": _cocoa_tick, "minecraft:nether_wart": _nether_wart_tick,
+    "minecraft:sweet_berry_bush": _sweet_berry_tick,
+    "minecraft:redstone_ore": _redstone_ore_tick, "minecraft:deepslate_redstone_ore": _redstone_ore_tick,
+    **{name: _crop_tick for name in _CROPS},
+}
+
+
+@lru_cache(maxsize=1)
+def ticking_states() -> dict[int, object]:
+    """State id -> randomTick, for the states that are randomly ticking
+    (BlockBehaviour.isRandomlyTicking: crops below max age, lit redstone ore, ...)."""
+    from .chunk_io import STATE_ID_TO_BLOCK
+    out = {}
+    for state, (name, props) in STATE_ID_TO_BLOCK.items():
+        tick = _TICKERS.get(name)
+        if tick is None:
+            continue
+        if name in _CROPS and int(props.get("age", "0")) >= _CROPS[name][0]:
+            continue
+        if name in ("minecraft:cocoa",) and props.get("age") == "2":
+            continue
+        if name in ("minecraft:nether_wart", "minecraft:sweet_berry_bush") and props.get("age") == "3":
+            continue
+        if name in REDSTONE_ORES and props.get("lit") != "true":
+            continue
+        out[state] = tick
+    return out
+
+
+def _to_int32(v: int) -> int:
+    v &= 0xFFFFFFFF
+    return v - 0x100000000 if v >= 0x80000000 else v
+
+
+def block_random_pos(server, x0: int, y0: int, z0: int) -> tuple[int, int, int]:
+    """Level.getBlockRandomPos(x, y, z, 15)."""
+    v = _to_int32(getattr(server, "_random_tick_lcg", 0) * 3 + 1013904223)
+    server._random_tick_lcg = v
+    i = v >> 2
+    return x0 + (i & 15), y0 + ((i >> 16) & 15), z0 + ((i >> 8) & 15)
+
+
+def ticking_chunks(server) -> list[tuple[int, int]]:
+    """Loaded chunks with a non-spectator player within 128 blocks of their centre."""
+    out = set()
+    for player in server.get_online_players():
+        if getattr(player, "gamemode", "") == "spectator":
+            continue
+        px, pz = player.x, player.z
+        for cx, cz in getattr(player, "loaded_chunks", ()):
+            dx, dz = cx * 16 + 8 - px, cz * 16 + 8 - pz
+            if dx * dx + dz * dz < PLAYER_RANGE_SQ:
+                out.add((cx, cz))
+    return sorted(out)
+
+
+SECTION_REFRESH = 1200      # ticks before a chunk's ticking sections are scanned again
+SCANS_PER_TICK = 16         # new chunks scanned per tick (the rest wait a tick or two)
+
+
+def _sections_cache(server) -> dict:
+    return server.__dict__.setdefault("_random_tick_sections", {})
+
+
+def invalidate(server, cx: int, cz: int) -> None:
+    """A chunk changed: scan its sections again before the next random tick."""
+    cache = server.__dict__.get("_random_tick_sections")
+    if cache:
+        cache.pop((cx, cz), None)
+
+
+def ticking_sections(chunk, table) -> tuple[int, ...]:
+    """LevelChunkSection.isRandomlyTicking: the sections holding a randomly ticking state."""
+    from itertools import chain
+    keys = table.keys()
+    return tuple(section for section in range(SECTION_COUNT)
+                 if not keys.isdisjoint(chain.from_iterable(chain.from_iterable(
+                     chunk[section * 16:section * 16 + 16]))))
+
+
+async def tick(server, tick_count: int) -> None:
+    gamerules = getattr(server, "gamerules", None)
+    speed = int(gamerules.get("randomTickSpeed", 3)) if gamerules is not None else 3
+    if speed <= 0:
+        return
+    if getattr(server, "_random_tick_lcg", None) is None:
+        server._random_tick_lcg = _to_int32(_rng.getrandbits(32))
+    table = ticking_states()
+    level = _Level(server, tick_count)
+    storage = server.world_storage
+    cache = _sections_cache(server)
+    scans = 0
+    v = server._random_tick_lcg & 0xFFFFFFFF
+    for cx, cz in ticking_chunks(server):
+        chunk = storage.load_generated_chunk(cx, cz)
+        if chunk is None:
+            continue
+        entry = cache.get((cx, cz))
+        if entry is None or tick_count - entry[0] >= SECTION_REFRESH or tick_count < entry[0]:
+            if scans >= SCANS_PER_TICK and entry is None:
+                continue
+            if scans < SCANS_PER_TICK:
+                scans += 1
+                entry = cache[(cx, cz)] = (tick_count, ticking_sections(chunk, table))
+        sections = entry[1]
+        if not sections:
+            continue
+        x0, z0 = cx * 16, cz * 16
+        hits = []
+        # Level.getBlockRandomPos for each ticking section, bottom to top, speed times each
+        for section in sections:
+            base = section * 16
+            for _ in range(speed):
+                v = (v * 3 + 1013904223) & 0xFFFFFFFF
+                i = (v - 0x100000000 if v & 0x80000000 else v) >> 2
+                ly, lz, lx = base + ((i >> 16) & 15), (i >> 8) & 15, i & 15
+                if chunk[ly][lz][lx] in table:
+                    hits.append((lx, ly, lz))
+        # run the hits in order, re-reading the block (an earlier hit may have changed it)
+        for lx, ly, lz in hits:
+            chunk = storage.load_generated_chunk(cx, cz) or chunk
+            state = chunk[ly][lz][lx]
+            ticker = table.get(state)
+            if ticker is not None:
+                ticker(level, state, x0 + lx, ly + MIN_Y, z0 + lz, _rng)
+    server._random_tick_lcg = _to_int32(v)
+    await flush(server, level)
+
+
+async def flush(server, level: _Level) -> None:
+    """Send what the random ticks of this tick changed."""
+    if level.changes:
+        from handlers.play.blocks import _broadcast_block_changes
+        await _broadcast_block_changes(server, level.changes)
+    if level.spawned:
+        from handlers.play.entities import broadcast_entity_spawn
+        for entity in level.spawned:
+            if entity is not None:
+                await broadcast_entity_spawn(server, entity)
+
+
+class RedstoneOreBehavior:
+    """RedStoneOreBlock.useItemOn: light the ore; PASS (the held block item is
+    placed) when holding a BlockItem, otherwise SUCCESS."""
+
+    async def on_use(self, conn, server, x, y, z, face, hand) -> bool:
+        await light_redstone_ore(server, x, y, z)
+        from .placement import block_for_item
+        inv = getattr(conn, "inventory_obj", None)
+        held = inv.get_held_item_from_slot(conn.selected_hotbar_slot) if inv is not None else None
+        return not (held is not None and not held.is_empty and block_for_item(held.item_id))
+
+    def is_interactive(self) -> bool:
+        return True
+
+
+def register(behaviors: dict) -> None:
+    from .block_behavior import BlockBehavior
+    behavior = type("RedstoneOre", (RedstoneOreBehavior, BlockBehavior), {})()
+    for name in REDSTONE_ORES:
+        behaviors[name] = behavior

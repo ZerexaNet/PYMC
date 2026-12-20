@@ -1191,6 +1191,10 @@ class MinecraftServer:
         # Redstone: scheduled block ticks, block events, moving pistons (every game tick)
         await self._tick_redstone()
 
+        # Random ticks (ServerChunkCache.tickChunks, after the scheduled block ticks)
+        from world.random_ticks import tick as tick_random
+        await tick_random(self, tick_count)
+
         # 雷暴落雷 (每 5 秒一次判定)
         if tick_count % 100 == 0:
             await self._tick_lightning()

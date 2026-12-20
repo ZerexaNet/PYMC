@@ -228,6 +228,10 @@ class Level:
                 chunk = self._chunks.get((cx, cz))
                 if chunk is not None:
                     storage.save_generated_chunk(cx, cz, chunk)
+            if self._dirty:
+                from world.random_ticks import invalidate
+                for cx, cz in self._dirty:
+                    invalidate(self.server, cx, cz)
         self._dirty.clear()
         self._chunks.clear()
 
