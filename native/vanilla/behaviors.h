@@ -1185,6 +1185,71 @@ struct BambooSapling : Behavior {
     }
 };
 
+// GrowingPlantHeadBlock / GrowingPlantBodyBlock (world/rs/blocks.py GrowingPlant)
+struct GrowingPlant : Behavior {
+    int self, head, body, magma;
+    Dir growth;
+    bool berries;   // cave vines keep the berries when head and body swap
+    static std::mt19937& rng() { static std::mt19937 r{std::random_device{}()}; return r; }
+    GrowingPlant(int s, int h, int b, Dir g, int magma_block, bool keep_berries)
+        : self(s), head(h), body(b), magma(magma_block), growth(g), berries(keep_berries) {}
+    bool can_survive(Level& L, Pos pos) {
+        int support = L.get(pos.rel(OPPD[growth]));
+        if (magma >= 0 && L.is_block(support, magma)) return false;
+        return L.is_block(support, head) || L.is_block(support, body) || L.face_sturdy(support, growth);
+    }
+    int update_shape(Level& L, int st, Dir d, int ns, Pos pos, Pos) override {
+        if (d == OPPD[growth] && !can_survive(L, pos)) L.schedule_tick(pos, self, 1);
+        bool grown_past = d == growth && (L.is_block(ns, head) || L.is_block(ns, body));
+        int out = st;
+        if (self == head && grown_past) out = L.def(body);
+        else if (self == body && d == growth && !grown_past)
+            out = L.table.with(L.def(head), "age", (int)std::uniform_int_distribution<int>(0, 24)(rng()));
+        else return st;
+        if (berries) out = L.table.with(out, "berries", prop_true(L, st, "berries"));
+        return out;
+    }
+    void tick(Level& L, int, Pos pos) override {
+        if (!can_survive(L, pos)) L.destroy_block(pos, true);
+    }
+};
+
+// VineBlock.updateShape (world/rs/blocks.py Vine)
+struct Vine : Behavior {
+    int self;
+    explicit Vine(int s) : self(s) {}
+    static bool acceptable(Level& L, Pos p, Dir d) { return L.face_sturdy(L.get(p), OPPD[d]); }
+    bool face_on(Level& L, int st, Dir d) { return prop_true(L, st, DIR_NAME[d]); }
+    bool can_support_at_face(Level& L, Pos pos, Dir d) {
+        if (d == DOWN) return false;
+        if (acceptable(L, pos.rel(d), d)) return true;
+        if (d == UP) return false;
+        int above = L.get(pos.rel(UP));
+        return L.is_block(above, self) && face_on(L, above, d);
+    }
+    int updated_state(Level& L, int st, Pos pos) {
+        if (face_on(L, st, UP)) st = L.table.with(st, "up", acceptable(L, pos.rel(UP), DOWN));
+        int above = -1;
+        for (Dir d : HORIZONTAL) {
+            if (!face_on(L, st, d)) continue;
+            bool keep = can_support_at_face(L, pos, d);
+            if (!keep) {
+                if (above < 0) above = L.get(pos.rel(UP));
+                keep = L.is_block(above, self) && face_on(L, above, d);
+            }
+            st = L.table.with(st, DIR_NAME[d], keep);
+        }
+        return st;
+    }
+    int update_shape(Level& L, int st, Dir d, int, Pos pos, Pos) override {
+        if (d == DOWN) return st;
+        st = updated_state(L, st, pos);
+        if (face_on(L, st, UP)) return st;
+        for (Dir h : HORIZONTAL) if (face_on(L, st, h)) return st;
+        return 0;
+    }
+};
+
 struct WallAttached : Behavior {
     int update_shape(Level& L, int st, Dir d, int ns, Pos, Pos) override {
         Dir f = facing(L, st);
@@ -1759,6 +1824,19 @@ inline void build_registry(Level& L) {
     add(idx("sugar_cane"), new SugarCane(idx("sugar_cane")));
     add(L.B_BAMBOO, new Bamboo(L.B_BAMBOO));
     add(idx("bamboo_sapling"), new BambooSapling());
+    add(idx("vine"), new Vine(idx("vine")));
+    {
+        struct { const char *head, *body; Dir growth; } plants[] = {
+            {"kelp", "kelp_plant", UP}, {"weeping_vines", "weeping_vines_plant", DOWN},
+            {"twisting_vines", "twisting_vines_plant", UP}, {"cave_vines", "cave_vines_plant", DOWN}};
+        for (auto& p : plants) {
+            int h = idx(p.head), b = idx(p.body);
+            int magma = std::string(p.head) == "kelp" ? idx("magma_block") : -1;
+            bool berries = std::string(p.head) == "cave_vines";
+            add(h, new GrowingPlant(h, h, b, p.growth, magma, berries));
+            add(b, new GrowingPlant(b, h, b, p.growth, magma, berries));
+        }
+    }
 
     for (int i = 0; i < (int)T.blocks.size(); i++) {
         if (L.behaviors[i] != &L.default_behavior) continue;

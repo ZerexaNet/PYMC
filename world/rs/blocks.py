@@ -9,6 +9,7 @@ asked with "up" by the block below it and answers 0.
 from __future__ import annotations
 
 import json
+import random
 from functools import lru_cache
 
 from ..chunk_io import STATE_ID_TO_BLOCK
@@ -2009,6 +2010,108 @@ class BambooSapling(Block):
         return state
 
 
+# --------------------------------------------------------------------------
+# kelp, weeping / twisting / cave vines (batch 2a-3): GrowingPlantHeadBlock + GrowingPlantBodyBlock
+# --------------------------------------------------------------------------
+
+GROWING_PLANTS = {   # head -> (body, growth direction)
+    "minecraft:kelp": ("minecraft:kelp_plant", "up"),
+    "minecraft:weeping_vines": ("minecraft:weeping_vines_plant", "down"),
+    "minecraft:twisting_vines": ("minecraft:twisting_vines_plant", "up"),
+    "minecraft:cave_vines": ("minecraft:cave_vines_plant", "down"),
+}
+GROWING_MAX_AGE = 25
+_plant_rng = random.Random()
+
+
+class GrowingPlant(Block):
+    """GrowingPlantBlock: survives on its own head / body or a sturdy face in the growth
+    direction (kelp: not on magma). updateShape schedules a tick when it cannot survive;
+    the tick breaks it with drops. A head with the plant grown past it turns into the
+    body block; a body with nothing of the plant past it turns into a head with a random
+    age (getStateForPlacement(LevelAccessor): random.nextInt(25)). Cave vines keep their
+    berries across both changes. Kelp also schedules a water tick (not done: PyMC has no
+    fluid ticks)."""
+
+    def __init__(self, name: str, head: str):
+        self.name = name
+        self.head = head
+        self.body, self.growth = GROWING_PLANTS[head]
+        self.is_head = name == head
+
+    def can_attach_to(self, state):
+        return not (self.head == "minecraft:kelp" and name_of(state) == "minecraft:magma_block")
+
+    def can_survive(self, level, state, pos):
+        support = level.get(rel(pos, OPP[self.growth]))
+        if not self.can_attach_to(support):
+            return False
+        return name_of(support) in (self.head, self.body) or is_face_sturdy(support, self.growth)
+
+    def update_shape(self, level, state, direction, neighbor_state, pos, neighbor_pos):
+        if direction == OPP[self.growth] and not self.can_survive(level, state, pos):
+            level.schedule_tick(pos, self.name, 1)
+        grown_past = direction == self.growth and name_of(neighbor_state) in (self.head, self.body)
+        if self.is_head and grown_past:
+            # updateBodyAfterConvertedFromHead
+            body = default_state(self.body)
+            return with_props(body, berries=prop(state, "berries")) if self.head == "minecraft:cave_vines" else body
+        if not self.is_head and direction == self.growth and not grown_past:
+            # updateHeadAfterConvertedFromBody(state, head.getStateForPlacement(level))
+            head = with_props(default_state(self.head), age=str(_plant_rng.randrange(GROWING_MAX_AGE)))
+            return with_props(head, berries=prop(state, "berries")) if self.head == "minecraft:cave_vines" else head
+        return state
+
+    def tick(self, level, state, pos):
+        if not self.can_survive(level, state, pos):
+            level.destroy_block(pos, True)
+
+
+class Vine(Block):
+    """VineBlock.updateShape (any side but below): each face keeps only what still holds it
+    (a full face beside it, or the same face on a vine above); the top face needs a full
+    face above. With no faces left it is gone (no drops without shears)."""
+
+    name = "minecraft:vine"
+
+    @staticmethod
+    def acceptable(level, pos, direction):
+        """VineBlock.isAcceptableNeighbour: MultifaceBlock.canAttachTo, the face towards the vine is full."""
+        return is_face_sturdy(level.get(pos), OPP[direction])
+
+    def can_support_at_face(self, level, pos, direction):
+        if direction == "down":
+            return False
+        if self.acceptable(level, rel(pos, direction), direction):
+            return True
+        if direction == "up":
+            return False
+        above = level.get(rel(pos, "up"))
+        return name_of(above) == self.name and prop(above, direction) == "true"
+
+    def updated_state(self, level, state, pos):
+        """VineBlock.getUpdatedState."""
+        above_pos = rel(pos, "up")
+        if prop(state, "up") == "true":
+            state = with_props(state, up="true" if self.acceptable(level, above_pos, "down") else "false")
+        above = None
+        for direction in HORIZONTAL:
+            if prop(state, direction) == "true":
+                keep = self.can_support_at_face(level, pos, direction)
+                if not keep:
+                    if above is None:
+                        above = level.get(above_pos)
+                    keep = name_of(above) == self.name and prop(above, direction) == "true"
+                state = with_props(state, **{direction: "true" if keep else "false"})
+        return state
+
+    def update_shape(self, level, state, direction, neighbor_state, pos, neighbor_pos):
+        if direction == "down":
+            return state
+        state = self.updated_state(level, state, pos)
+        return state if any(prop(state, d) == "true" for d in ("up", *HORIZONTAL)) else AIR
+
+
 class WallAttached(Block):
     def __init__(self, name: str):
         self.name = name
@@ -2042,8 +2145,11 @@ def build_registry() -> dict:
               Lever(), RedstoneBlock(), Target(), RedstoneLamp(), Tnt(), NoteBlock(), Hopper(),
               TripwireHook(), Tripwire(),
               PistonBase("minecraft:piston", False), PistonBase("minecraft:sticky_piston", True),
-              PistonHead(), MovingPistonBlock(), Cactus(), SugarCane(), Bamboo(), BambooSapling()):
+              PistonHead(), MovingPistonBlock(), Cactus(), SugarCane(), Bamboo(), BambooSapling(), Vine()):
         add(b)
+    for head, (body, _) in GROWING_PLANTS.items():
+        add(GrowingPlant(head, head))
+        add(GrowingPlant(body, head))
     for name in STATE_ID_TO_BLOCK_NAMES():
         short = name.split(":")[1]
         if name in reg:

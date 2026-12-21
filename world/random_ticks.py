@@ -14,16 +14,19 @@ Follows 1.21.1 ServerChunkCache.tickChunks / ServerLevel.tickChunk:
 The randomTick of each block follows its 1.21.1 class (CropBlock, BeetrootBlock,
 TorchflowerCropBlock, FarmBlock, StemBlock, CocoaBlock, NetherWartBlock,
 SweetBerryBushBlock, RedStoneOreBlock, CactusBlock, SugarCaneBlock,
-BambooStalkBlock, BambooSaplingBlock). Growth is written with setBlock flag 2,
+BambooStalkBlock, BambooSaplingBlock, GrowingPlantHeadBlock for kelp and the
+weeping / twisting / cave vines, VineBlock). Growth is written with setBlock flag 2,
 like vanilla: the client and neighbour shape updates (observers) see it, but no
 neighbour block updates are sent. Cactus and sugar cane age with flag 4 (shape
 updates only). Fruits, new stalks, farmland turning to dirt and redstone ore use
-flag 3. Whether sugar cane, cactus and bamboo survive is the redstone engines'
-job (world/rs/blocks.py SurvivalTicked: updateShape, then a scheduled tick).
+flag 3; kelp and the vines grow with flag 3, vines spread with flag 2. Whether
+sugar cane, cactus, bamboo, kelp and the vines survive, and the head / body
+swap of kelp and the vines, is the redstone engines' job (world/rs/blocks.py
+SurvivalTicked, GrowingPlant, Vine: updateShape, then a scheduled tick).
 
 Not covered here: fluid random ticks (lava starting fires), ice and snow,
-weather (lightning is elsewhere), kelp and the vines (batch 2a-3) and chorus
-flowers (batch 3, with the End).
+weather (lightning is elsewhere), bone meal on kelp and the vines, picking
+glow berries, and chorus flowers (batch 3, with the End).
 """
 
 from __future__ import annotations
@@ -301,6 +304,154 @@ def _bamboo_sapling_tick(level: _Level, state, x, y, z, rng) -> None:
         level.set(x, y + 1, z, _with(_default(BAMBOO), leaves="small"), UPDATE_ALL)
 
 
+# ---------------------------------------------------------------- kelp and the vines (2a-3)
+
+_GROWING_HEADS = {   # GrowingPlantHeadBlock: head -> (dy, growPerTickProbability)
+    "minecraft:kelp": (1, 0.14),
+    "minecraft:weeping_vines": (-1, 0.1),
+    "minecraft:twisting_vines": (1, 0.1),
+    "minecraft:cave_vines": (-1, 0.1),
+}
+GROWING_MAX_AGE = 25
+
+
+def _growing_head_tick(level: _Level, state, x, y, z, rng) -> None:
+    """GrowingPlantHeadBlock.randomTick: below age 25, with its chance, the head grows one
+    block on (setBlockAndUpdate, flag 3) into water (kelp: Blocks.WATER at any level) or air
+    (the vines: NetherVines.isValidGrowthState / CaveVinesBlock), age + 1. Cave vines get
+    berries 11 % of the time. The old head's updateShape then turns it into the body."""
+    name, props = _name_props(state)
+    dy, chance = _GROWING_HEADS[name]
+    age = int(props.get("age", "0"))
+    if age >= GROWING_MAX_AGE or not rng.random() < chance:
+        return
+    target = level.get(x, y + dy, z)
+    if name == "minecraft:kelp":
+        if _name_props(target)[0] != "minecraft:water":
+            return
+    elif not _is_empty(level, x, y + dy, z):
+        return
+    grown = _with(state, age=str(age + 1))
+    if name == "minecraft:cave_vines":
+        grown = _with(grown, berries="true" if rng.random() < 0.11 else "false")
+    level.set(x, y + dy, z, grown, UPDATE_ALL)
+
+
+VINE = "minecraft:vine"
+_DIRECTIONS = ("down", "up", "north", "south", "west", "east")      # Direction.values()
+_STEP = {"down": (0, -1, 0), "up": (0, 1, 0), "north": (0, 0, -1), "south": (0, 0, 1),
+         "west": (-1, 0, 0), "east": (1, 0, 0)}
+_CLOCKWISE = {"north": "east", "east": "south", "south": "west", "west": "north"}
+_COUNTER = {v: k for k, v in _CLOCKWISE.items()}
+_OPPOSITE = {"down": "up", "up": "down", "north": "south", "south": "north", "west": "east", "east": "west"}
+_PLANE = ("north", "east", "south", "west")                           # Direction.Plane.HORIZONTAL
+
+
+def _step(x, y, z, direction):
+    dx, dy, dz = _STEP[direction]
+    return x + dx, y + dy, z + dz
+
+
+def _vine_acceptable(level: _Level, x, y, z, direction) -> bool:
+    """VineBlock.isAcceptableNeighbour: the block's face towards the vine is full."""
+    from .rs.blocks import is_face_sturdy
+    return is_face_sturdy(level.get(x, y, z), _OPPOSITE[direction])
+
+
+def _vine_supported(level: _Level, state, x, y, z, direction) -> bool:
+    """VineBlock.canSupportAtFace."""
+    if direction == "down":
+        return False
+    if _vine_acceptable(level, *_step(x, y, z, direction), direction):
+        return True
+    if direction == "up":
+        return False
+    above = level.get(x, y + 1, z)
+    return _name_props(above)[0] == VINE and _name_props(above)[1].get(direction) == "true"
+
+
+def _vine_can_spread(level: _Level, x, y, z) -> bool:
+    """VineBlock.canSpread: fewer than 5 vines in the 9x3x9 box around it (itself included)."""
+    left = 5
+    for xx in range(x - 4, x + 5):
+        for yy in range(y - 1, y + 2):
+            for zz in range(z - 4, z + 5):
+                if level.name(xx, yy, zz) == VINE:
+                    left -= 1
+                    if left <= 0:
+                        return False
+    return True
+
+
+def _vine_horizontal(state) -> bool:
+    props = _name_props(state)[1]
+    return any(props.get(d) == "true" for d in _PLANE)
+
+
+def _vine_tick(level: _Level, state, x, y, z, rng) -> None:
+    """VineBlock.randomTick (gamerule doVinesSpread): 1 in 4, a random direction.
+    Sideways onto a face it does not have: round a corner into the air there, onto a
+    block beside it, or (5 %) under a full face above; or take that face. Up: take the top
+    face, or grow into the air above with some of its faces. Otherwise (and down): pass
+    random faces to the air or vine below. Every change is flag 2."""
+    gamerules = getattr(level.server, "gamerules", None)
+    if gamerules is not None and not gamerules.get("doVinesSpread", True):
+        return
+    if rng.randrange(4) != 0:
+        return
+    direction = _DIRECTIONS[rng.randrange(6)]
+    props = _name_props(state)[1]
+    default = _default(VINE)
+    if direction in _CLOCKWISE and props.get(direction) != "true":
+        if not _vine_can_spread(level, x, y, z):
+            return
+        tx, ty, tz = _step(x, y, z, direction)
+        if _is_empty(level, tx, ty, tz):
+            cw, ccw = _CLOCKWISE[direction], _COUNTER[direction]
+            has_cw, has_ccw = props.get(cw) == "true", props.get(ccw) == "true"
+            cw_pos, ccw_pos = _step(tx, ty, tz, cw), _step(tx, ty, tz, ccw)
+            if has_cw and _vine_acceptable(level, *cw_pos, cw):
+                level.set(tx, ty, tz, _with(default, **{cw: "true"}), UPDATE_CLIENTS)
+            elif has_ccw and _vine_acceptable(level, *ccw_pos, ccw):
+                level.set(tx, ty, tz, _with(default, **{ccw: "true"}), UPDATE_CLIENTS)
+            else:
+                back = _OPPOSITE[direction]
+                if has_cw and _is_empty(level, *cw_pos) and _vine_acceptable(level, *_step(x, y, z, cw), back):
+                    level.set(*cw_pos, _with(default, **{back: "true"}), UPDATE_CLIENTS)
+                elif has_ccw and _is_empty(level, *ccw_pos) and _vine_acceptable(level, *_step(x, y, z, ccw), back):
+                    level.set(*ccw_pos, _with(default, **{back: "true"}), UPDATE_CLIENTS)
+                elif rng.random() < 0.05 and _vine_acceptable(level, tx, ty + 1, tz, "up"):
+                    level.set(tx, ty, tz, _with(default, up="true"), UPDATE_CLIENTS)
+        elif _vine_acceptable(level, tx, ty, tz, direction):
+            level.set(x, y, z, _with(state, **{direction: "true"}), UPDATE_CLIENTS)
+        return
+    if direction == "up" and y < 319:
+        if _vine_supported(level, state, x, y, z, "up"):
+            level.set(x, y, z, _with(state, up="true"), UPDATE_CLIENTS)
+            return
+        if _is_empty(level, x, y + 1, z):
+            if not _vine_can_spread(level, x, y, z):
+                return
+            grown = state
+            for side in _PLANE:
+                if rng.randrange(2) == 0 or not _vine_acceptable(level, *_step(x, y + 1, z, side), side):
+                    grown = _with(grown, **{side: "false"})
+            if _vine_horizontal(grown):
+                level.set(x, y + 1, z, grown, UPDATE_CLIENTS)
+            return
+    if y > MIN_Y:
+        below = level.get(x, y - 1, z)
+        below_is_air = _is_empty(level, x, y - 1, z)
+        if below_is_air or _name_props(below)[0] == VINE:
+            base = default if below_is_air else below
+            grown = base
+            for side in _PLANE:     # VineBlock.copyRandomFaces
+                if rng.randrange(2) == 0 and props.get(side) == "true":
+                    grown = _with(grown, **{side: "true"})
+            if grown != base and _vine_horizontal(grown):
+                level.set(x, y - 1, z, grown, UPDATE_CLIENTS)
+
+
 # ---------------------------------------------------------------- farmland
 
 def _near_water(level: _Level, x, y, z) -> bool:
@@ -398,6 +549,7 @@ _TICKERS = {
     "minecraft:redstone_ore": _redstone_ore_tick, "minecraft:deepslate_redstone_ore": _redstone_ore_tick,
     "minecraft:cactus": _column_tick, "minecraft:sugar_cane": _column_tick,
     BAMBOO: _bamboo_tick, "minecraft:bamboo_sapling": _bamboo_sapling_tick,
+    VINE: _vine_tick, **{name: _growing_head_tick for name in _GROWING_HEADS},
     **{name: _crop_tick for name in _CROPS},
 }
 
@@ -421,6 +573,8 @@ def ticking_states() -> dict[int, object]:
         if name in REDSTONE_ORES and props.get("lit") != "true":
             continue
         if name == BAMBOO and props.get("stage") != "0":
+            continue
+        if name in _GROWING_HEADS and int(props.get("age", "0")) >= GROWING_MAX_AGE:
             continue
         out[state] = tick
     return out
