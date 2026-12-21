@@ -79,6 +79,25 @@ class WireAndComponents(unittest.TestCase):
             last = now
         self.assertLess(lit_changes, 20)   # burnt out instead of toggling forever
 
+    def test_torch_burnout_history_is_per_world(self):
+        """RECENT_TOGGLES is keyed by level: a torch burnt out in one world leaves another world's torch alone."""
+        def lever_torch():
+            w = World()
+            w.set(0, 64, 0, S("stone"))
+            w.set(0, 65, 0, S("lever", face="floor", facing="north"))
+            w.set(1, 64, 0, S("redstone_wall_torch", facing="east"))
+            return w
+
+        def flip(w):
+            w.use(0, 65, 0)
+            w.tick(2)
+            return w.props(1, 64, 0)["lit"]
+
+        w = lever_torch()
+        self.assertEqual([flip(w) for _ in range(16)], ["false", "true"] * 7 + ["false", "false"])  # 8th: burnt out
+        w = lever_torch()                                           # a new world, game time 0 again
+        self.assertEqual([flip(w) for _ in range(4)], ["false", "true", "false", "true"])
+
     def test_observer_two_tick_pulse(self):
         w = World()
         w.set(0, 64, 0, S("observer", facing="east"))   # watches x=1, outputs to x=-1
@@ -89,6 +108,18 @@ class WireAndComponents(unittest.TestCase):
             w.tick()
             states.append(w.props(0, 64, 0)["powered"])
         self.assertEqual(states, ["false", "true", "true", "false", "false", "false"])
+
+    def test_comparator_broken_by_its_own_use_still_updates_front(self):
+        """ComparatorBlock.refreshOutputState updates the front with the state it was given, even when the
+        click's update chain has just broken the (budded, floating) comparator: no re-read, no crash."""
+        w = World()
+        w.set(1, 65, -1, S("redstone_block"))
+        w.poke(0, 65, -1, S("redstone_lamp"))                       # unlit although powered: budded
+        w.poke(0, 65, 0, S("comparator", facing="south", mode="subtract"))   # nothing below it
+        w.poke(0, 66, 0, S("oak_button", face="floor", facing="west"))
+        w.use(0, 65, 0)
+        self.assertEqual([w.name(0, 65, 0), w.name(0, 66, 0)], ["air", "air"])
+        self.assertEqual(w.props(0, 65, -1)["lit"], "true")         # the front got its update
 
     def test_comparator_container_and_subtract(self):
         from world.block_behavior import container_manager
