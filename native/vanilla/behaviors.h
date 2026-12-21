@@ -570,6 +570,56 @@ struct RedstoneBlock : Behavior {
     bool is_signal_source(int) override { return true; }
 };
 
+// CopperBulbBlock (world/rs/blocks.py CopperBulb): each rising edge of power flips lit
+struct CopperBulb : Behavior {
+    int self;
+    explicit CopperBulb(int s) : self(s) {}
+    void check_and_flip(Level& L, int st, Pos pos) {
+        bool signal = L.has_neighbor_signal(pos);
+        bool powered = prop_true(L, st, "powered");
+        if (signal == powered) return;
+        if (!powered) {
+            st = L.table.with(st, "lit", !prop_true(L, st, "lit"));
+            L.effect(FX_SOUND, pos, prop_true(L, st, "lit") ? SND_COPPER_BULB_ON : SND_COPPER_BULB_OFF, 100);
+        }
+        L.set_block(pos, L.table.with(st, "powered", signal), UPDATE_ALL);
+    }
+    void on_place(Level& L, int st, Pos pos, int old, bool) override {
+        if (!L.is_block(old, self)) check_and_flip(L, st, pos);
+    }
+    void neighbor_changed(Level& L, int st, Pos pos, int, Pos, bool) override { check_and_flip(L, st, pos); }
+    bool has_analog_output(int) override { return true; }
+    int analog_output(Level& L, int, Pos pos) override { return prop_true(L, L.get(pos), "lit") ? 15 : 0; }
+};
+
+// LightningRodBlock (world/rs/blocks.py LightningRod)
+struct LightningRod : Behavior {
+    int self;
+    explicit LightningRod(int s) : self(s) {}
+    void update_neighbours(Level& L, int st, Pos pos) { L.update_neighbors_at(pos.rel(OPPD[facing(L, st)]), self); }
+    int get_signal(Level& L, int st, Pos, Dir) override { return prop_true(L, st, "powered") ? 15 : 0; }
+    int get_direct_signal(Level& L, int st, Pos, Dir d) override {
+        return prop_true(L, st, "powered") && facing(L, st) == d ? 15 : 0;
+    }
+    bool is_signal_source(int) override { return true; }
+    void lightning_strike(Level& L, int st, Pos pos) override {
+        L.set_block(pos, L.table.with(st, "powered", true), UPDATE_ALL);
+        update_neighbours(L, st, pos);
+        L.schedule_tick(pos, self, 8);
+    }
+    void tick(Level& L, int st, Pos pos) override {
+        L.set_block(pos, L.table.with(st, "powered", false), UPDATE_ALL);
+        update_neighbours(L, st, pos);
+    }
+    void on_remove(Level& L, int st, Pos pos, int nw, bool) override {
+        if (!L.is_block(nw, self) && prop_true(L, st, "powered")) update_neighbours(L, st, pos);
+    }
+    void on_place(Level& L, int st, Pos pos, int old, bool) override {
+        if (!L.is_block(old, self) && prop_true(L, st, "powered") && !L.has_scheduled_tick(pos, self))
+            L.set_block(pos, L.table.with(st, "powered", false), UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE);
+    }
+};
+
 // DaylightDetectorBlock.getSignal (world/rs/blocks.py DaylightDetector)
 struct DaylightDetector : Behavior {
     int get_signal(Level& L, int st, Pos, Dir) override { return L.table.prop_int(st, "power"); }
@@ -1832,6 +1882,11 @@ inline void build_registry(Level& L) {
     add(idx("bamboo_sapling"), new BambooSapling());
     add(idx("vine"), new Vine(idx("vine")));
     add(idx("daylight_detector"), new DaylightDetector());
+    add(idx("lightning_rod"), new LightningRod(idx("lightning_rod")));
+    for (const char* bulb : {"copper_bulb", "exposed_copper_bulb", "weathered_copper_bulb", "oxidized_copper_bulb",
+                             "waxed_copper_bulb", "waxed_exposed_copper_bulb", "waxed_weathered_copper_bulb",
+                             "waxed_oxidized_copper_bulb"})
+        add(idx(bulb), new CopperBulb(idx(bulb)));
     {
         struct { const char *head, *body; Dir growth; } plants[] = {
             {"kelp", "kelp_plant", UP}, {"weeping_vines", "weeping_vines_plant", DOWN},

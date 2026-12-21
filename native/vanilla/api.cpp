@@ -35,7 +35,7 @@ static std::recursive_mutex M;
 
 static Pos P(int x, int y, int z) { return Pos{x, y, z}; }
 
-VRS_API int vrs_version() { return 10; }
+VRS_API int vrs_version() { return 11; }
 
 // Light: opacity/emission tables by state id (set once), then one call per chunk.
 VRS_API void vrs_light_set_tables(const uint8_t* opacity, const uint8_t* emission, int n) {
@@ -264,6 +264,16 @@ VRS_API int vrs_use(int x, int y, int z) {
         handled = G->beh(st).use(*G, st, pos) ? 1 : 0;
     });
     return handled;
+}
+
+// LightningBolt.powerLightningRod: the bolt struck the block at (x, y, z)
+VRS_API int vrs_lightning_strike(int x, int y, int z) {
+    LOCK;
+    return guarded([&] {
+        Pos pos = P(x, y, z);
+        int st = G->raw(pos);
+        if (st >= 0) G->beh(st).lightning_strike(*G, st, pos);
+    });
 }
 
 VRS_API int vrs_entity_inside(int x, int y, int z) {

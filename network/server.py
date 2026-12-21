@@ -1201,7 +1201,7 @@ class MinecraftServer:
 
         # 雷暴落雷 (每 5 秒一次判定)
         if tick_count % 100 == 0:
-            await self._tick_lightning()
+            await self._tick_lightning(tick_count)
 
         # Fluid system tick
         if self.fluid_system is not None:
@@ -1238,8 +1238,9 @@ class MinecraftServer:
                 if pid is not None:
                     await other.send_packet(pid, info)
 
-    async def _tick_lightning(self):
-        """雷暴天气时在随机玩家附近落雷, 伤害落点附近的生物和玩家。"""
+    async def _tick_lightning(self, tick_count: int = 0):
+        """雷暴天气时在随机玩家附近落雷, 伤害落点附近的生物和玩家。
+        128 格内露天的避雷针会把落点引到自己顶上并被充能 (world/lightning.py)。"""
         if self.weather != "thunder":
             return
         players = self.get_online_players()
@@ -1251,10 +1252,14 @@ class MinecraftServer:
         lx = target_player.x + random.uniform(-24, 24)
         lz = target_player.z + random.uniform(-24, 24)
         ly = target_player.y
+        from world.lightning import power_lightning_rod, strike_target
+        lx, ly, lz = strike_target(self, lx, ly, lz, tick_count)
 
         bolt = self.entity_manager.create_lightning(lx, ly, lz)
         from handlers.play import broadcast_entity_spawn
         await broadcast_entity_spawn(self, bolt)
+        if power_lightning_rod(self, lx, ly, lz):
+            await self.flush_redstone_output()
         logger.debug(
             f"闪电击中 ({lx:.1f}, {ly:.1f}, {lz:.1f}) "
             f"附近玩家 {target_player.username}"

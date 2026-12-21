@@ -130,6 +130,7 @@ class Block:
     def get_signal(self, level, state, pos, direction) -> int: return 0
     def get_direct_signal(self, level, state, pos, direction) -> int: return 0
     def is_signal_source(self, state) -> bool: return False
+    def lightning_strike(self, level, state, pos): pass
     def has_analog_output(self, state) -> bool: return False
     def analog_output(self, level, state, pos) -> int: return 0
     def can_survive(self, level, state, pos) -> bool: return True
@@ -877,6 +878,82 @@ class RedstoneBlock(Block):
 
     def is_signal_source(self, state) -> bool:
         return True
+
+
+COPPER_BULBS = ("minecraft:copper_bulb", "minecraft:exposed_copper_bulb", "minecraft:weathered_copper_bulb",
+                "minecraft:oxidized_copper_bulb", "minecraft:waxed_copper_bulb", "minecraft:waxed_exposed_copper_bulb",
+                "minecraft:waxed_weathered_copper_bulb", "minecraft:waxed_oxidized_copper_bulb")
+
+
+class CopperBulb(Block):
+    """CopperBulbBlock: on each rising edge of power (onPlace of a new bulb, neighborChanged)
+    lit flips, with the turn on / off sound; powered follows the signal (flag 3). Comparators
+    read 15 when lit."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def check_and_flip(self, level, state, pos):
+        signal = level.has_neighbor_signal(pos)
+        powered = prop(state, "powered") == "true"
+        if signal == powered:
+            return
+        if not powered:
+            state = with_props(state, lit="false" if prop(state, "lit") == "true" else "true")
+            level.effects.append(("sound", {"pos": pos, "sound": "minecraft:block.copper_bulb.turn_on"
+                                            if prop(state, "lit") == "true" else "minecraft:block.copper_bulb.turn_off"}))
+        level.set_block(pos, with_props(state, powered="true" if signal else "false"), UPDATE_ALL)
+
+    def on_place(self, level, state, pos, old, moved):
+        if name_of(old) != self.name:
+            self.check_and_flip(level, state, pos)
+
+    def neighbor_changed(self, level, state, pos, source, from_pos, moved):
+        self.check_and_flip(level, state, pos)
+
+    def has_analog_output(self, state) -> bool:
+        return True
+
+    def analog_output(self, level, state, pos) -> int:
+        return 15 if prop(level.get(pos), "lit") == "true" else 0
+
+
+class LightningRod(Block):
+    """LightningRodBlock: a strike powers it (flag 3) for 8 ticks; strong power only towards
+    its facing (the block it stands on), weak power around. The block behind it gets the
+    neighbour updates. A powered rod placed without its tick pending turns off (flag 18)."""
+
+    name = "minecraft:lightning_rod"
+
+    def update_neighbours(self, level, state, pos):
+        level.update_neighbors_at(rel(pos, OPP[prop(state, "facing")]), self.name)
+
+    def get_signal(self, level, state, pos, direction) -> int:
+        return 15 if prop(state, "powered") == "true" else 0
+
+    def get_direct_signal(self, level, state, pos, direction) -> int:
+        return 15 if prop(state, "powered") == "true" and prop(state, "facing") == direction else 0
+
+    def is_signal_source(self, state) -> bool:
+        return True
+
+    def lightning_strike(self, level, state, pos):
+        level.set_block(pos, with_props(state, powered="true"), UPDATE_ALL)
+        self.update_neighbours(level, state, pos)
+        level.schedule_tick(pos, self.name, 8)
+
+    def tick(self, level, state, pos):
+        level.set_block(pos, with_props(state, powered="false"), UPDATE_ALL)
+        self.update_neighbours(level, state, pos)
+
+    def on_remove(self, level, state, pos, new, moved):
+        if name_of(new) != self.name and prop(state, "powered") == "true":
+            self.update_neighbours(level, state, pos)
+
+    def on_place(self, level, state, pos, old, moved):
+        if name_of(old) != self.name and prop(state, "powered") == "true" \
+                and not level.has_scheduled_tick(pos, self.name):
+            level.set_block(pos, with_props(state, powered="false"), UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE)
 
 
 class DaylightDetector(Block):
@@ -2159,7 +2236,7 @@ def build_registry() -> dict:
               TripwireHook(), Tripwire(),
               PistonBase("minecraft:piston", False), PistonBase("minecraft:sticky_piston", True),
               PistonHead(), MovingPistonBlock(), Cactus(), SugarCane(), Bamboo(), BambooSapling(), Vine(),
-              DaylightDetector()):
+              DaylightDetector(), LightningRod(), *(CopperBulb(name) for name in COPPER_BULBS)):
         add(b)
     for head, (body, _) in GROWING_PLANTS.items():
         add(GrowingPlant(head, head))

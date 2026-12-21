@@ -22,7 +22,7 @@ PyMC only has the overworld, which has sky light.
 
 Detectors are found in the chunks loaded by players (block entities tick in all loaded
 chunks within simulation distance; PyMC uses "loaded by a player" for that), with a
-per-chunk cache that world edits drop (world/random_ticks.invalidate).
+per-chunk cache (world/block_index.py) that world edits drop.
 """
 
 from __future__ import annotations
@@ -31,11 +31,11 @@ import math
 import struct
 from functools import lru_cache
 
+from .block_index import ChunkBlockIndex, player_chunks
+
 DETECTOR = "minecraft:daylight_detector"
 INTERVAL = 20
-_CACHE_KEY = "_daylight_detector_cache"
-REFRESH = 1200          # ticks before a chunk is scanned again
-SCANS_PER_TICK = 16
+SCANS_PER_TICK = 16     # chunks scanned per tick (the rest wait for a later tick)
 
 
 def f32(x: float) -> float:
@@ -134,37 +134,11 @@ def update_signal_strength(server, x, y, z, state, stamp: int = 0) -> int | None
     return new
 
 
-@lru_cache(maxsize=1)
-def detector_states() -> frozenset[int]:
-    from .chunk_io import STATE_ID_TO_BLOCK
-    return frozenset(s for s, (name, _) in STATE_ID_TO_BLOCK.items() if name == DETECTOR)
-
-
-def _chunk_detectors(chunk) -> tuple[tuple[int, int, int], ...]:
-    """(lx, y index, lz) of every detector in a chunk array [y][z][x]."""
-    states = detector_states()
-    out = []
-    for ly, layer in enumerate(chunk):
-        for lz, row in enumerate(layer):
-            if states.isdisjoint(row):
-                continue
-            for lx, state in enumerate(row):
-                if state in states:
-                    out.append((lx, ly, lz))
-    return tuple(out)
-
-
-def loaded_chunks(server) -> list[tuple[int, int]]:
-    out = set()
-    for player in server.get_online_players():
-        out.update(getattr(player, "loaded_chunks", ()))
-    return sorted(out)
+_INDEX = ChunkBlockIndex("daylight_detector", (DETECTOR,))
 
 
 def invalidate(server, cx: int, cz: int) -> None:
-    cache = server.__dict__.get(_CACHE_KEY)
-    if cache:
-        cache.pop((cx, cz), None)
+    _INDEX.invalidate(server, cx, cz)
 
 
 async def tick(server, game_time: int) -> None:
@@ -172,37 +146,22 @@ async def tick(server, game_time: int) -> None:
     server.__dict__["_daylight_stamp"] = game_time
     if game_time % INTERVAL != 0:
         return
-    from .random_ticks import MIN_Y
     storage = getattr(server, "world_storage", None)
     if storage is None:
         return
-    cache = server.__dict__.setdefault(_CACHE_KEY, {})
     changes = []
     scans = 0
-    for cx, cz in loaded_chunks(server):
-        entry = cache.get((cx, cz))
-        if entry is None or game_time - entry[0] >= REFRESH or game_time < entry[0]:
-            if scans >= SCANS_PER_TICK:
-                if entry is None:
-                    continue
-            else:
-                chunk = storage.load_generated_chunk(cx, cz)
-                if chunk is None:
-                    continue
-                scans += 1
-                entry = cache[(cx, cz)] = (game_time, _chunk_detectors(chunk))
-        if not entry[1]:
-            continue
-        chunk = storage.load_generated_chunk(cx, cz)
-        if chunk is None:
-            continue
-        for lx, ly, lz in entry[1]:
-            state = chunk[ly][lz][lx]
-            x, y, z = cx * 16 + lx, ly + MIN_Y, cz * 16 + lz
+    for cx, cz in player_chunks(server):
+        rescan = _INDEX.stale(server, cx, cz, game_time) and scans < SCANS_PER_TICK
+        if rescan:
+            scans += 1
+        positions = _INDEX.positions(server, cx, cz, game_time, rescan=rescan)
+        for x, y, z in positions or ():
+            from .editing import get_world_block
+            state = get_world_block(server, x, y, z)
             new = update_signal_strength(server, x, y, z, state, game_time)
             if new is not None:
                 changes.append((x, y, z, new))
-            chunk = storage.load_generated_chunk(cx, cz) or chunk
     if changes:
         from handlers.play.blocks import _broadcast_block_changes
         await _broadcast_block_changes(server, changes)
