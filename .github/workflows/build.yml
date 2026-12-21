@@ -157,29 +157,11 @@ jobs:
             --include-data-dir=world/data=world/data `
             '--include-data-files=build/stage/native/*=native/' `
             main.py -o pymc-server-windows-x86_64.exe
-      - name: Stage native binaries for separate download
-        # Copy the MSVC-built, statically-linked /MT .exe files so users
-        # running PyMC from Python source can drop them into their
-        # local native/ directory without needing any DLLs.
-        shell: bash
-        run: |
-          cp build/Release/terrain_gen.exe terrain_gen.exe
-          cp build/Release/mob_ai.exe      mob_ai.exe
-          cp build/Release/pymc_vanilla.dll pymc_vanilla.dll
-          ls -lh terrain_gen.exe mob_ai.exe pymc_vanilla.dll
-          # Sanity check: list DLL dependencies. We expect only KERNEL32.dll
-          # and the api-ms-win-crt-* stubs (which are part of Windows itself,
-          # not the Visual C++ Redistributable).
-          dumpbin //dependents terrain_gen.exe || true
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
           name: pymc-server-windows
-          path: |
-            pymc-server-windows-x86_64.exe
-            terrain_gen.exe
-            mob_ai.exe
-            pymc_vanilla.dll
+          path: pymc-server-windows-x86_64.exe
           retention-days: 1
 
   # ── Was this push to main the merge of a "[release-vX.Y.Z] ..." pull request? ──
@@ -265,18 +247,6 @@ jobs:
             - **macOS (ARM64)**: `pymc-server-macos-arm64`
             - **Windows (x86_64)**: `pymc-server-windows-x86_64.exe`
 
-            ### Native helper binaries (Windows, separate download)
-            If you run PyMC directly from Python source on Windows (not via the
-            Nuitka-packaged `pymc-server-windows-x86_64.exe`), you also need
-            the statically-linked native helper binaries. Replace the files in
-            your local `native/` directory with these:
-            - `terrain_gen.exe` — C++ terrain generator (statically linked, no DLL dependencies)
-            - `mob_ai.exe` — C++ mob AI engine (statically linked, no DLL dependencies)
-            - `pymc_vanilla.dll` — C++ redstone / hopper / explosion engine (loaded in-process)
-
-            These are built with MSVC (/MT) and have the C++ runtime baked in,
-            so they run on stock Windows 10/11 without the Visual C++ Redistributable.
-
       - name: Tag summary
         run: echo "Created pre-release tag ${{ steps.tag.outputs.tag }} with build artifacts"
 
@@ -326,7 +296,6 @@ jobs:
             echo "- \`PyMC-windows.exe\`：Windows (x86_64)，双击运行"
             echo "- \`PyMC-linux\`：Linux (x86_64)，\`chmod +x PyMC-linux && ./PyMC-linux\`"
             echo "- \`PyMC-macos\`：macOS (ARM64)，\`chmod +x PyMC-macos && ./PyMC-macos\`"
-            echo "- \`terrain_gen.exe\` / \`mob_ai.exe\` / \`pymc_vanilla.dll\`：从 Python 源码在 Windows 上运行时放进 \`native/\` 的原生组件"
             echo
             echo "Minecraft Java 1.21.1 客户端连接 \`ip:25565\`。"
             if [ -n "$PREV" ]; then
