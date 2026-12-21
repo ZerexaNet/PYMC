@@ -2280,6 +2280,8 @@ from .crafter import register as _register_crafter  # noqa: E402
 _register_crafter(BLOCK_BEHAVIORS)
 from .random_ticks import register as _register_random_ticks  # noqa: E402
 _register_random_ticks(BLOCK_BEHAVIORS)
+from .daylight_detector import register as _register_daylight_detector  # noqa: E402
+_register_daylight_detector(BLOCK_BEHAVIORS)
 
 _BY_SUFFIX = (("_trapdoor", TrapdoorBehavior()), ("_door", DoorBehavior()),
               ("_fence_gate", FenceGateBehavior()), ("_sign", SignBehavior()))

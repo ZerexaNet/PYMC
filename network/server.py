@@ -1195,6 +1195,10 @@ class MinecraftServer:
         from world.random_ticks import tick as tick_random
         await tick_random(self, tick_count)
 
+        # Daylight detectors (DaylightDetectorBlock.tickEntity, every 20 game ticks)
+        from world.daylight_detector import tick as tick_daylight_detectors
+        await tick_daylight_detectors(self, tick_count)
+
         # 雷暴落雷 (每 5 秒一次判定)
         if tick_count % 100 == 0:
             await self._tick_lightning()
