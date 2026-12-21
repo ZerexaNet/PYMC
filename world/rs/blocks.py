@@ -378,7 +378,6 @@ class RedstoneWire(Block):
 class RedstoneTorch(Block):
     name = "minecraft:redstone_torch"
     wall = False
-    _toggles: dict = {}     # pos -> [game times], RedstoneTorchBlock.RECENT_TOGGLES
 
     def attached_direction(self, state) -> str:
         """Direction from the torch to the block it hangs on."""
@@ -419,14 +418,14 @@ class RedstoneTorch(Block):
         return True
 
     def _toggled_too_often(self, level, pos, log: bool) -> bool:
-        toggles = self._toggles.setdefault(pos, [])
+        toggles = level.torch_toggles.setdefault(pos, [])
         if log:
             toggles.append(level.game_time)
         return len(toggles) >= 8
 
     def tick(self, level, state, pos):
         powered = self.has_neighbor_signal(level, pos, state)
-        toggles = self._toggles.get(pos)
+        toggles = level.torch_toggles.get(pos)
         if toggles:
             while toggles and level.game_time - toggles[0] > 60:
                 toggles.pop(0)
@@ -642,7 +641,7 @@ class Comparator(Diode):
                 level.set_block(pos, with_props(state, powered="false"), UPDATE_CLIENTS)
             elif not powered and on:
                 level.set_block(pos, with_props(state, powered="true"), UPDATE_CLIENTS)
-            self.update_neighbors_in_front(level, pos, level.get(pos))
+            self.update_neighbors_in_front(level, pos, state)    # vanilla: the state it was given, not a re-read
 
     def tick(self, level, state, pos):
         self.refresh_output_state(level, pos, state)

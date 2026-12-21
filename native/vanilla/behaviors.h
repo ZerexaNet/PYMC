@@ -396,7 +396,7 @@ struct Comparator : Diode {
             bool powered = prop_true(L, st, "powered");
             if (powered && !on) L.set_block(pos, L.table.with(st, "powered", false), UPDATE_CLIENTS);
             else if (!powered && on) L.set_block(pos, L.table.with(st, "powered", true), UPDATE_CLIENTS);
-            update_neighbors_in_front(L, pos, L.get(pos));
+            update_neighbors_in_front(L, pos, st);     // vanilla passes the state it was given
         }
     }
     void tick(Level& L, int st, Pos pos) override { refresh(L, pos, st); }

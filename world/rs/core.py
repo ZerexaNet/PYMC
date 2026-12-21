@@ -174,6 +174,8 @@ class Level:
         # block entities
         self.moving_pistons: dict = {}          # pos -> MovingPiston
         self.comparator_output: dict = {}       # pos -> int
+        # RedstoneTorchBlock.RECENT_TOGGLES is a WeakHashMap keyed by level: burnout history is per world
+        self.torch_toggles: dict = {}           # pos -> [game times]
         self.blocks = None                      # set by the engine: name -> behaviour
         self._bud_recheck = False
         # CollectingNeighborUpdater: updates in one chain, counted against max-chained-neighbor-updates
