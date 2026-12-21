@@ -1,4 +1,5 @@
-"""Random ticks: scheduling, crops, farmland, stems, redstone ore (batch 2a); sugar cane, cactus, bamboo (2a-2)."""
+"""Random ticks: scheduling, crops, farmland, stems, redstone ore (batch 2a); sugar cane, cactus, bamboo (2a-2);
+kelp, weeping / twisting / cave vines and vines (2a-3)."""
 
 import asyncio
 import sys
@@ -13,16 +14,18 @@ from tools.block_audit import Auditor  # noqa: E402
 
 
 class _Rng:
-    """randrange() returns the queued values (0 = "yes" for every 1-in-n roll)."""
+    """randrange() returns the queued values (0 = "yes" for every 1-in-n roll);
+    random() the queued floats, then 0.5."""
 
-    def __init__(self, *values):
+    def __init__(self, *values, floats=()):
         self.values = list(values)
+        self.floats = list(floats)
 
     def randrange(self, n):
         return self.values.pop(0) if self.values else 0
 
     def random(self):
-        return 0.5
+        return self.floats.pop(0) if self.floats else 0.5
 
 
 class _Base(unittest.TestCase):
@@ -479,6 +482,199 @@ class FlagTests(_Base):
         calls.clear()
         self.tick((0, 64, 0))
         self.assertEqual(calls, [{"by_player": False, "flags": 2}])
+
+
+class GrowingPlantTickTests(_Base):
+    """GrowingPlantHeadBlock.randomTick; the engine's updateShape turns the old head into the body."""
+
+    def test_kelp_grows_into_water(self):
+        self.put((0, 63, 0), "sand")
+        for y in (64, 65, 66):
+            self.put((0, y, 0), "water", level="0")
+        self.put((0, 64, 0), "kelp", age="3")
+        self.tick((0, 64, 0), _Rng(floats=[0.5]))          # 0.5 >= 0.14: no growth
+        self.assertEqual(self.props((0, 65, 0))[0], "minecraft:water")
+        self.tick((0, 64, 0), _Rng(floats=[0.1]))
+        self.assertEqual(self.props((0, 65, 0)), ("minecraft:kelp", {"age": "4"}))
+        self.assertEqual(self.props((0, 64, 0)), ("minecraft:kelp_plant", {}))
+
+    def test_kelp_needs_water_and_stops_at_25(self):
+        self.put((0, 63, 0), "sand")
+        self.put((0, 64, 0), "kelp", age="3")
+        self.tick((0, 64, 0), _Rng(floats=[0.0]))          # air above: kelp only grows into water
+        self.assertEqual(self.props((0, 65, 0))[0], "minecraft:air")
+        self.assertNotIn(self.a.S("kelp", age="25"), self.rt.ticking_states())
+        self.assertIn(self.a.S("kelp", age="24"), self.rt.ticking_states())
+
+    def test_nether_vines_grow_into_air(self):
+        self.put((0, 70, 0), "netherrack")
+        self.put((0, 69, 0), "weeping_vines", age="0")
+        self.tick((0, 69, 0), _Rng(floats=[0.05]))
+        self.assertEqual(self.props((0, 68, 0)), ("minecraft:weeping_vines", {"age": "1"}))
+        self.assertEqual(self.props((0, 69, 0))[0], "minecraft:weeping_vines_plant")
+        self.put((0, 63, 0), "netherrack")
+        self.put((0, 64, 0), "twisting_vines", age="10")
+        self.tick((0, 64, 0), _Rng(floats=[0.1]))          # 0.1 is not < 0.1
+        self.assertEqual(self.props((0, 65, 0))[0], "minecraft:air")
+        self.tick((0, 64, 0), _Rng(floats=[0.09]))
+        self.assertEqual(self.props((0, 65, 0)), ("minecraft:twisting_vines", {"age": "11"}))
+
+    def test_cave_vines_berries(self):
+        self.put((0, 70, 0), "stone")
+        self.put((0, 69, 0), "cave_vines", age="0", berries="true")
+        self.tick((0, 69, 0), _Rng(floats=[0.0, 0.5]))
+        self.assertEqual(self.props((0, 68, 0)), ("minecraft:cave_vines", {"age": "1", "berries": "false"}))
+        # the old head became the body and kept its berries
+        self.assertEqual(self.props((0, 69, 0)), ("minecraft:cave_vines_plant", {"berries": "true"}))
+        self.tick((0, 68, 0), _Rng(floats=[0.0, 0.1]))     # 0.1 < 0.11: berries
+        self.assertEqual(self.props((0, 67, 0)), ("minecraft:cave_vines", {"age": "2", "berries": "true"}))
+
+
+class VineTickTests(_Base):
+    """VineBlock.randomTick: randrange(4) == 0, then Direction.values()[randrange(6)]
+    (0 down, 1 up, 2 north, 3 south, 4 west, 5 east)."""
+
+    def vine(self, pos, **faces):
+        props = {d: "false" for d in ("up", "north", "east", "south", "west")}
+        props.update({k: "true" for k in faces})
+        self.put(pos, "vine", **props)
+
+    def faces(self, pos):
+        name, props = self.props(pos)
+        return name, sorted(k for k, v in props.items() if v == "true")
+
+    def test_grows_up_with_the_faces_that_hold(self):
+        self.put((0, 64, -1), "stone")
+        self.put((0, 65, -1), "stone")
+        self.vine((0, 64, 0), north=True)
+        self.tick((0, 64, 0), _Rng(0, 1, 1, 1, 1, 1))      # up; nextBoolean false for each side
+        self.assertEqual(self.faces((0, 65, 0)), ("minecraft:vine", ["north"]))
+
+    def test_takes_the_top_face(self):
+        self.put((0, 64, -1), "stone")
+        self.put((0, 65, 0), "stone")
+        self.vine((0, 64, 0), north=True)
+        self.tick((0, 64, 0), _Rng(0, 1))
+        self.assertEqual(self.faces((0, 64, 0)), ("minecraft:vine", ["north", "up"]))
+
+    def test_takes_a_side_face(self):
+        self.put((0, 64, -1), "stone")
+        self.put((1, 64, 0), "stone")
+        self.vine((0, 64, 0), north=True)
+        self.tick((0, 64, 0), _Rng(0, 5))                  # east: a full face there
+        self.assertEqual(self.faces((0, 64, 0)), ("minecraft:vine", ["east", "north"]))
+
+    def test_rounds_a_corner(self):
+        self.put((0, 64, -1), "stone")
+        self.put((1, 64, -1), "stone")
+        self.vine((0, 64, 0), north=True)
+        self.tick((0, 64, 0), _Rng(0, 5))                  # east into air; north (counter-clockwise of east) holds there
+        self.assertEqual(self.faces((1, 64, 0)), ("minecraft:vine", ["north"]))
+
+    def test_hangs_down_with_random_faces(self):
+        self.put((0, 70, -1), "stone")
+        self.put((0, 70, 1), "stone")
+        self.vine((0, 70, 0), north=True, south=True)
+        self.tick((0, 70, 0), _Rng(0, 0, 0, 1, 1, 1))      # down; copyRandomFaces: north yes, the rest no
+        self.assertEqual(self.faces((0, 69, 0)), ("minecraft:vine", ["north"]))
+
+    def test_no_sideways_spread_with_five_vines_near(self):
+        for x in range(5):
+            self.put((x, 64, -1), "stone")
+            self.vine((x, 64, 0), north=True)
+        self.put((0, 64, 1), "stone")
+        self.tick((0, 64, 0), _Rng(0, 3))                  # south: canSpread fails
+        self.assertEqual(self.faces((0, 64, 0)), ("minecraft:vine", ["north"]))
+
+    def test_gamerule_and_one_in_four(self):
+        self.put((0, 64, -1), "stone")
+        self.put((0, 65, 0), "stone")
+        self.vine((0, 64, 0), north=True)
+        self.tick((0, 64, 0), _Rng(1, 1))
+        self.server.gamerules["doVinesSpread"] = False
+        self.tick((0, 64, 0), _Rng(0, 1))
+        self.assertEqual(self.faces((0, 64, 0)), ("minecraft:vine", ["north"]))
+
+
+class _GrowingPlantShapeMixin(_SurvivalMixin):
+    """GrowingPlantBlock / VineBlock updateShape in both engines."""
+
+    def replace(self, pos, name, **props):
+        old = self.a.get(self.server, *pos)
+        self.put(pos, name, **props)
+        self.notify(pos, old)
+
+    def test_kelp_body_becomes_a_head_when_the_top_goes(self):
+        self.put((0, 63, 0), "sand")
+        self.put((0, 64, 0), "kelp_plant")
+        self.put((0, 65, 0), "kelp", age="7")
+        self.replace((0, 65, 0), "water", level="0")
+        name, props = self.props((0, 64, 0))
+        self.assertEqual(name, "minecraft:kelp")
+        self.assertIn(int(props["age"]), range(25))
+
+    def test_kelp_above_a_gap_breaks_on_the_tick(self):
+        self.put((0, 63, 0), "sand")
+        self.put((0, 64, 0), "kelp_plant")
+        self.put((0, 65, 0), "kelp_plant")
+        self.put((0, 66, 0), "kelp", age="7")
+        self.drops()
+        self.replace((0, 64, 0), "water", level="0")
+        self.assertEqual(self.props((0, 65, 0))[0], "minecraft:kelp_plant")    # waits for the tick
+        self.run_ticks(4)
+        self.assertEqual(self.props((0, 65, 0))[0], "minecraft:air")
+        self.assertEqual(self.props((0, 66, 0))[0], "minecraft:air")
+        self.assertEqual(self.drops(), ["minecraft:kelp_plant", "minecraft:kelp"])
+
+    def test_kelp_does_not_stay_on_magma(self):
+        self.put((0, 63, 0), "sand")
+        self.put((0, 64, 0), "kelp", age="0")
+        self.replace((0, 63, 0), "magma_block")
+        self.run_ticks()
+        self.assertEqual(self.props((0, 64, 0))[0], "minecraft:air")
+
+    def test_weeping_vines_hang_from_a_sturdy_face(self):
+        self.put((0, 70, 0), "netherrack")
+        self.put((0, 69, 0), "weeping_vines_plant")
+        self.put((0, 68, 0), "weeping_vines", age="3")
+        self.replace((0, 70, 0), "oak_slab", type="top", waterlogged="false")      # no full bottom face
+        self.run_ticks(4)
+        self.assertEqual(self.props((0, 69, 0))[0], "minecraft:air")
+        self.assertEqual(self.props((0, 68, 0))[0], "minecraft:air")
+
+    def test_cave_vines_head_keeps_the_berries(self):
+        self.put((0, 70, 0), "stone")
+        self.put((0, 69, 0), "cave_vines_plant", berries="true")
+        self.put((0, 68, 0), "cave_vines", age="5", berries="false")
+        self.replace((0, 68, 0), "air")
+        name, props = self.props((0, 69, 0))
+        self.assertEqual((name, props["berries"]), ("minecraft:cave_vines", "true"))
+
+    def test_vine_drops_a_face_and_goes_without_any(self):
+        for d in ((0, 64, -1), (1, 64, 0)):
+            self.put(d, "stone")
+        self.put((0, 64, 0), "vine", up="false", north="true", east="true", south="false", west="false")
+        self.replace((1, 64, 0), "air")
+        self.assertEqual(self.props((0, 64, 0))[1]["east"], "false")
+        self.assertEqual(self.props((0, 64, 0))[1]["north"], "true")
+        self.replace((0, 64, -1), "air")
+        self.assertEqual(self.props((0, 64, 0))[0], "minecraft:air")
+
+    def test_vine_holds_on_to_the_vine_above(self):
+        self.put((0, 65, -1), "stone")
+        self.put((0, 64, -1), "stone")
+        self.put((0, 65, 0), "vine", up="false", north="true", east="false", south="false", west="false")
+        self.put((0, 64, 0), "vine", up="false", north="true", east="false", south="false", west="false")
+        self.replace((0, 64, -1), "air")
+        self.assertEqual(self.props((0, 64, 0))[1]["north"], "true")
+
+
+class PythonGrowingPlantShapeTests(_GrowingPlantShapeMixin, _Base):
+    pass
+
+
+class NativeGrowingPlantShapeTests(_GrowingPlantShapeMixin, _Base):
+    native = True
 
 
 if __name__ == "__main__":

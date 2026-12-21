@@ -30,6 +30,7 @@ DEFAULT_GAMERULES: dict[str, bool] = {
     "doPatrolSpawning": True,
     "doTraderSpawning": True,
     "doWardenSpawning": True,
+    "doVinesSpread": True,
     "fallDamage": True,
     "fireDamage": True,
     "freezeDamage": True,
