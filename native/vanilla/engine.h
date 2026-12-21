@@ -65,7 +65,8 @@ enum Flags { UPDATE_NEIGHBORS = 1, UPDATE_CLIENTS = 2, UPDATE_INVISIBLE = 4, UPD
 enum Priority { EXTREMELY_HIGH = -3, VERY_HIGH = -2, HIGH = -1, NORMAL = 0 };
 enum EffectKind { FX_DROP = 1, FX_SOUND = 2, FX_NOTE = 3, FX_DISPENSE = 4, FX_PRIME_TNT = 5, FX_BURNOUT = 6, FX_CRAFT = 7 };
 enum Sound { SND_LEVER = 1, SND_STONE_BUTTON = 2, SND_WOOD_BUTTON = 3, SND_PISTON_OUT = 4, SND_PISTON_IN = 5,
-             SND_COMPOSTER_FILL = 6, SND_COMPOSTER_FILL_SUCCESS = 7, SND_COMPOSTER_EMPTY = 8, SND_COMPOSTER_READY = 9 };
+             SND_COMPOSTER_FILL = 6, SND_COMPOSTER_FILL_SUCCESS = 7, SND_COMPOSTER_EMPTY = 8, SND_COMPOSTER_READY = 9,
+             SND_COPPER_BULB_ON = 10, SND_COPPER_BULB_OFF = 11 };
 
 // Java BlockPos.hashCode and HashSet/HashMap iteration order
 inline int32_t blockpos_hash(const Pos& p) {
@@ -121,6 +122,7 @@ struct Behavior {
     virtual bool has_placement_state() { return false; }
     virtual void on_placed_by_player(Level&, int, Pos) {}
     virtual void entity_inside(Level&, int, Pos) {}
+    virtual void lightning_strike(Level&, int, Pos) {}
 };
 
 struct MovingPiston {

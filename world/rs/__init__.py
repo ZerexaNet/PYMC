@@ -151,6 +151,16 @@ class RedstoneEngine:
         self._finish_step()
         return handled
 
+    def on_lightning_strike(self, x: int, y: int, z: int):
+        """LightningBolt.powerLightningRod: the bolt struck the block at (x, y, z)."""
+        level = self.level
+        pos = (int(x), int(y), int(z))
+        level._chunks.clear()
+        state = level.raw(pos)
+        if state is not None:
+            registry().get(name_of(state)).lightning_strike(level, state, pos)
+        self._finish_step()
+
     def on_entity_move(self, x: int, y: int, z: int):
         """An entity is inside the block at (x, y, z): pressure plates."""
         level = self.level

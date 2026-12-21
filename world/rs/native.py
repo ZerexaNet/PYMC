@@ -28,7 +28,7 @@ from .core import name_of
 
 logger = logging.getLogger("PyMC.红石")
 
-ABI_VERSION = 10
+ABI_VERSION = 11
 
 LOAD_CHUNK = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_uint16))
 CONTAINER_SIGNAL = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
@@ -48,7 +48,8 @@ SOUNDS = {1: "minecraft:block.lever.click", 2: "minecraft:block.stone_button.cli
           3: "minecraft:block.wooden_button.click_on", 4: "minecraft:block.piston.extend",
           5: "minecraft:block.piston.contract", 6: "minecraft:block.composter.fill",
           7: "minecraft:block.composter.fill_success", 8: "minecraft:block.composter.empty",
-          9: "minecraft:block.composter.ready"}
+          9: "minecraft:block.composter.ready", 10: "minecraft:block.copper_bulb.turn_on",
+          11: "minecraft:block.copper_bulb.turn_off"}
 FURNACES = ("furnace", "blast_furnace", "smoker")
 DIR_NAMES = ("down", "up", "north", "south", "west", "east")
 
@@ -605,6 +606,11 @@ class NativeRedstoneEngine(RedstoneEngine):
         handled = bool(self.lib.vrs_use(int(x), int(y), int(z)))
         self._finish_step()
         return handled
+
+    def on_lightning_strike(self, x: int, y: int, z: int):
+        """LightningBolt.powerLightningRod: the bolt struck the block at (x, y, z)."""
+        self.lib.vrs_lightning_strike(int(x), int(y), int(z))
+        self._finish_step()
 
     def on_entity_move(self, x: int, y: int, z: int):
         self.lib.vrs_entity_inside(int(x), int(y), int(z))
