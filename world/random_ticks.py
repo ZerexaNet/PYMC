@@ -620,6 +620,8 @@ def invalidate(server, cx: int, cz: int) -> None:
     cache = server.__dict__.get("_random_tick_sections")
     if cache:
         cache.pop((cx, cz), None)
+    from .daylight_detector import invalidate as invalidate_detectors
+    invalidate_detectors(server, cx, cz)
 
 
 def ticking_sections(chunk, table) -> tuple[int, ...]:

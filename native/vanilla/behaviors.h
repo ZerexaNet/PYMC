@@ -570,6 +570,12 @@ struct RedstoneBlock : Behavior {
     bool is_signal_source(int) override { return true; }
 };
 
+// DaylightDetectorBlock.getSignal (world/rs/blocks.py DaylightDetector)
+struct DaylightDetector : Behavior {
+    int get_signal(Level& L, int st, Pos, Dir) override { return L.table.prop_int(st, "power"); }
+    bool is_signal_source(int) override { return true; }
+};
+
 struct Target : Behavior {
     int get_signal(Level& L, int st, Pos, Dir) override { return L.table.prop_int(st, "power"); }
     bool is_signal_source(int) override { return true; }
@@ -1825,6 +1831,7 @@ inline void build_registry(Level& L) {
     add(L.B_BAMBOO, new Bamboo(L.B_BAMBOO));
     add(idx("bamboo_sapling"), new BambooSapling());
     add(idx("vine"), new Vine(idx("vine")));
+    add(idx("daylight_detector"), new DaylightDetector());
     {
         struct { const char *head, *body; Dir growth; } plants[] = {
             {"kelp", "kelp_plant", UP}, {"weeping_vines", "weeping_vines_plant", DOWN},

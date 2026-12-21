@@ -879,6 +879,19 @@ class RedstoneBlock(Block):
         return True
 
 
+class DaylightDetector(Block):
+    """DaylightDetectorBlock.getSignal: the power property, on every side. The power itself
+    is set by world/daylight_detector.py (sky light and the sun, every 20 ticks)."""
+
+    name = "minecraft:daylight_detector"
+
+    def get_signal(self, level, state, pos, direction) -> int:
+        return int(prop(state, "power", 0))
+
+    def is_signal_source(self, state) -> bool:
+        return True
+
+
 class Target(Block):
     name = "minecraft:target"
 
@@ -2145,7 +2158,8 @@ def build_registry() -> dict:
               Lever(), RedstoneBlock(), Target(), RedstoneLamp(), Tnt(), NoteBlock(), Hopper(),
               TripwireHook(), Tripwire(),
               PistonBase("minecraft:piston", False), PistonBase("minecraft:sticky_piston", True),
-              PistonHead(), MovingPistonBlock(), Cactus(), SugarCane(), Bamboo(), BambooSapling(), Vine()):
+              PistonHead(), MovingPistonBlock(), Cactus(), SugarCane(), Bamboo(), BambooSapling(), Vine(),
+              DaylightDetector()):
         add(b)
     for head, (body, _) in GROWING_PLANTS.items():
         add(GrowingPlant(head, head))
