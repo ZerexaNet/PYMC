@@ -607,6 +607,9 @@ async def _handle_block_place(conn: Connection, payload: bytes, server):
         _, offset = read_boolean(payload, offset)  # worldBorderHit (1.21.2+)
     sequence, offset = read_varint(payload, offset)
 
+    # Use Item for the same click has the next sequence number (world/buckets.py)
+    conn.last_use_on = (sequence, hand, (target_x, target_y, target_z), face,
+                        (target_x + cursor_x, target_y + cursor_y, target_z + cursor_z))
     try:
         await _use_item_on(conn, server, hand, target_x, target_y, target_z, face,
                            (cursor_x, cursor_y, cursor_z))

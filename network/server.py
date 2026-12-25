@@ -1373,8 +1373,10 @@ class MinecraftServer:
         elif kind == "explosion":
             self.queue_explosion(payload["x"] + 0.5, payload["y"] + 0.0625, payload["z"] + 0.5, 4.0)
 
-    async def play_sound(self, pos, sound: str, volume: float = 1.0, pitch: float = 1.0, category: int = 4):
-        """Sound Effect packet with an inline sound event (no registry id needed)."""
+    async def play_sound(self, pos, sound: str, volume: float = 1.0, pitch: float = 1.0, category: int = 4,
+                         exclude=None):
+        """Sound Effect packet with an inline sound event (no registry id needed). ``exclude``: a player whose
+        client plays the sound itself."""
         from protocol.data_types import (write_boolean, write_float, write_int, write_long, write_string,
                                          write_varint)
         from protocol.packet_map import get_clientbound_packet
@@ -1384,7 +1386,7 @@ class MinecraftServer:
                    + write_int(int((x + 0.5) * 8)) + write_int(int((y + 0.5) * 8)) + write_int(int((z + 0.5) * 8))
                    + write_float(volume) + write_float(pitch) + write_long(_random.getrandbits(63)))
         for player in self.get_online_players():
-            if player.protocol_version != 767:
+            if player.protocol_version != 767 or player is exclude:
                 continue
             if (player.x - x) ** 2 + (player.y - y) ** 2 + (player.z - z) ** 2 > max(48.0, 16.0 * volume) ** 2:
                 continue
