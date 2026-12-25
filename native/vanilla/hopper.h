@@ -41,6 +41,11 @@ typedef int (*PickupFn)(int kind, int a, int b, int c);
 // ComposterBlock.COMPOSTABLES chance of an item (0 = not compostable)
 typedef double (*CompostFn)(int item);
 
+// an item stack a hopper counter swallowed: wool colour (DyeColor id), item key, count
+struct Counted {
+    int color, item, count;
+};
+
 struct HopperEntity {
     int cooldown = -1;
     int64_t ticked = 0;
@@ -65,6 +70,8 @@ public:
     std::mt19937 rng{12345};
     std::unordered_map<Pos, HopperEntity, PosHash> entities;
     std::vector<Owner> changed;  // inventories whose contents changed (comparators / open windows)
+    std::unordered_map<int, int> wool_color;  // block index of <colour>_wool -> DyeColor id
+    std::vector<Counted> counted;             // hopper-counter: drained by Python (world/hopper_counter.py)
 
     void tick(Level& L, const std::vector<Pos>& hoppers) {
         cache.clear();
@@ -334,11 +341,34 @@ private:
         return false;
     }
 
+    // Carpet HopperBlockEntity_counterMixin (head of ejectItems): a hopper pointing into wool
+    // counts every stack it holds for that colour and destroys them; the push counts as done
+    int wool_in_front(Level& L, Pos p, int st) {
+        Dir f = dir_from(L.table.prop(st, "facing"));
+        if (f == NODIR) return -1;
+        auto it = wool_color.find(L.table.block_index(L.get(p.rel(f))));
+        return it == wool_color.end() ? -1 : it->second;
+    }
+    bool count_into_wool(Owner self, int color) {
+        std::vector<Slot> slots = inv(self, NODIR).slots;
+        for (const Slot& s : slots) {
+            if (s.count <= 0) continue;
+            counted.push_back({color, s.item, s.count});
+            if (take) take(s.owner.kind, s.owner.a, s.owner.b, s.owner.c, s.slot, s.count);
+            forget(s.owner);
+        }
+        forget(self);
+        return true;
+    }
+
     void try_move_items(Level& L, Pos p, int st, HopperEntity& h) {
         if (h.cooldown > 0 || !L.table.is(st, "enabled", "true")) return;
         Owner self = block_owner(p);
         bool moved = false;
-        if (!all_empty(inv(self, NODIR, &L))) moved = eject(L, p, st);
+        if (!all_empty(inv(self, NODIR, &L))) {
+            int color = L.rule_hopper_counter ? wool_in_front(L, p, st) : -1;
+            moved = color >= 0 ? count_into_wool(self, color) : eject(L, p, st);
+        }
         if (!all_full(inv(self, NODIR, &L))) moved |= suck_into(L, self, p.rel(UP), true);
         if (moved) {
             h.cooldown = 8;

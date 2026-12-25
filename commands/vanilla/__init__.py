@@ -36,6 +36,7 @@ from commands.vanilla.data import register as register_data
 from commands.vanilla.item import register as register_item
 from commands.vanilla.default_commands import register as register_default
 from commands.vanilla.techrule import register as register_techrule
+from commands.vanilla.counter import register as register_counter
 
 
 def register_all(manager):
@@ -88,6 +89,7 @@ def register_all(manager):
     register_data(manager)
     register_item(manager)
     register_techrule(manager)   # PyMC: technical (生电) rule switches
+    register_counter(manager)    # PyMC: Carpet-style hopper counters (hopper-counter switch)
     
     # Default server commands (includes PyMC-specific commands like
     # entities, group, perm, defaultgamemode, and duplicates of some

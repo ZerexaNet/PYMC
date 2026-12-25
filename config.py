@@ -94,6 +94,8 @@ DEFAULT_CONFIG = {
     "carpet-duping": True,                  # 地毯复制 (地毯可被活塞推动)
     "gravity-block-duping": True,           # 重力方块复制 (沙/砂砾等可被活塞推动)
     "max-chained-neighbor-updates": 1000000,  # 原版: 连锁更新上限, 超过后跳过剩余更新, <0 = 不限
+    # 非原版功能 (默认 false)
+    "hopper-counter": False,                # 漏斗计数器 (Carpet): 指向羊毛的漏斗计数并销毁物品, /counter
 
     # Mod and plugin directories
     "mods-directory": "mods",               # Directory for PYMC native Python mods
