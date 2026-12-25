@@ -22,7 +22,7 @@ class _Base(unittest.TestCase):
         self._ctx.__enter__()
         self.server, _ = self.a.world()
         self.engine = self.server.redstone_engine
-        self.player = SimpleNamespace(x=8.0, z=8.0, gamemode="survival", loaded_chunks={(0, 0), (1, 0)})
+        self.player = SimpleNamespace(x=8.0, y=100.0, z=-8.0, gamemode="survival", loaded_chunks={(0, 0), (1, 0)})
         self.server.get_online_players = lambda: [self.player]
 
     def tearDown(self):
@@ -127,12 +127,12 @@ class _TargetMixin:
     def test_bolt_goes_to_an_open_rod(self):
         from world.lightning import find_lightning_rod, power_lightning_rod, strike_target
         self.put((20, 64, 3), "lightning_rod", facing="up", powered="false", waterlogged="false")
-        self.assertEqual(strike_target(self.server, 4.3, 70.0, 9.1), (20.5, 65.0, 3.5))
+        self.assertEqual(strike_target(self.server, 4, 9), (20, 65, 3))
         self.assertTrue(power_lightning_rod(self.server, 20.5, 65.0, 3.5))
         self.assertEqual(self.props((20, 64, 3))[1]["powered"], "true")
         self.put((20, 80, 3), "stone")                                # no longer the top block
         self.assertIsNone(find_lightning_rod(self.server, 4, 64, 9))
-        self.assertEqual(strike_target(self.server, 4.3, 70.0, 9.1), (4.3, 70.0, 9.1))
+        self.assertEqual(strike_target(self.server, 4, 9)[::2], (4, 9))
 
     def test_range_and_loaded_chunks(self):
         from world.lightning import find_lightning_rod
