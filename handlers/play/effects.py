@@ -55,6 +55,8 @@ async def apply_effects(conn, instances) -> None:
             await _send_effect_packet(conn, container.get(instance.effect) or instance)
     from handlers.play.join import _send_update_health
     await _send_update_health(conn)
+    from world.advancement_triggers import fire
+    fire(conn, "effects_changed", effects=container)
 
 
 async def clear_effects(conn) -> None:
@@ -135,8 +137,10 @@ async def _use_item(conn, server, hand: int, sequence: int | None) -> bool:
         await _use_item_on(conn, server, 0, x, y + 1, z, 1, (0.5, 0.0, 0.5), place_at_target=True)
         return True
 
+    from world.advancement_triggers import fire
     from world.vibrations import post
     if item_id == "minecraft:milk_bucket":
+        fire(conn, "consume_item", server, item=held)
         await clear_effects(conn)
         _replace_held(conn, inv, held, "minecraft:bucket")
         post(server, "item_interact_finish", (conn.x, conn.y, conn.z), conn)
@@ -150,6 +154,7 @@ async def _use_item(conn, server, hand: int, sequence: int | None) -> bool:
     from world.effects import potion_effects
     potion_name = str((held.nbt or {}).get("potion", "water"))
     if item_id == "minecraft:potion":
+        fire(conn, "consume_item", server, item=held)
         await apply_effects(conn, potion_effects(potion_name))
         _replace_held(conn, inv, held, "minecraft:glass_bottle")
         post(server, "drink", (conn.x, conn.y, conn.z), conn)       # PotionItem.finishUsingItem

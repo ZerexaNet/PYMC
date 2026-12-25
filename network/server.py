@@ -1574,6 +1574,9 @@ class MinecraftServer:
                     mob_name = entity.metadata.get("mob_type", "生物")
                     reason = f"{mob_name}的箭" if is_ranged else mob_name
                     await _damage_player(player, damage, reason, self)
+                    if player.health <= 0:
+                        from world.advancement_triggers import fire
+                        fire(player, "entity_killed_player", self, entity=entity)
                     break
 
     async def _tick_entity_sync(self):

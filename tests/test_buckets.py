@@ -117,6 +117,17 @@ class BucketTests(unittest.TestCase):
         self.click(conn, FLOOR)
         self.assertEqual((self.block(TOP)[0], self.held(conn)), ("water", ("bucket", 1)))
 
+    def test_a_source_behind_flowing_water_is_scooped(self):
+        self.put(TOP, "water", level="0")
+        self.put((0, 64, -1), "water", level="3")
+        self.put((0, 63, -1), "stone")
+        conn = self.player("bucket", pos=(0.5, 64.0, -2.5))
+        conn.yaw, conn.pitch = 0.0, 22.1                         # through the flowing water at the source
+        self.click(conn)
+        self.assertEqual(self.held(conn), ("water_bucket", 1))
+        self.assertEqual(self.block(TOP)[0], "air")
+        self.assertEqual(self.block((0, 64, -1)), ("water", {"level": "3"}))
+
     def test_a_block_in_front_hides_the_source(self):
         self.put((0, 64, 0), "stone")
         self.put((0, 64, 1), "water")

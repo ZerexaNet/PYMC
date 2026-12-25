@@ -267,8 +267,8 @@ def damage_mob(server, entity, amount: float, source=None) -> bool:
     table = "entities/" + str(getattr(entity, "mob_type", "")).split(":")[-1]
     killer = source if source is not None and hasattr(source, "inventory_obj") else None
     if killer is not None:
-        from world.advancements import on_mob_killed
-        on_mob_killed(killer, entity)
+        from world.advancement_triggers import fire
+        fire(killer, "player_killed_entity", server, entity=entity)
     if loot_tables.has(table):
         tool = None
         if killer is not None:

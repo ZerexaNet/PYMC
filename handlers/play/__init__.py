@@ -463,7 +463,21 @@ async def _handle_click_container(conn: Connection, payload: bytes, server):
     logic covers both the player inventory and opened block containers.
     """
     from world.inventory_interactions import handle_container_click
+    bottles = _brewed_potions(conn)
     await handle_container_click(conn, payload, server, _player_window_slot_to_inventory)
+    if bottles and _brewed_potions(conn) < bottles:             # BrewingStandMenu.PotionSlot.onTake
+        from world.advancement_triggers import fire
+        fire(conn, "brewed_potion", server)
+
+
+def _brewed_potions(conn) -> int:
+    """How many potions are in the brewing stand the player has open."""
+    from world.block_behavior import container_manager, potion_of
+    pos = getattr(conn, "_open_container_pos", None)
+    container = container_manager.get_container(*pos) if pos is not None else None
+    if container is None or container.type != "brewing_stand":
+        return 0
+    return sum(potion_of(stack) is not None for stack in container.items[:3])
 
 
 async def _handle_close_container(conn: Connection, payload: bytes, server=None):

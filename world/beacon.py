@@ -198,6 +198,12 @@ async def tick_beacon(server, pos, beacon) -> None:
         beacon.extra["levels"] = pyramid_levels(server, x, y, z)
     levels = int(beacon.extra.get("levels", 0))
     active = beam and levels > 0
+    if active and not was_active:
+        from .advancement_triggers import fire
+        for player in server.get_online_players():
+            # AABB(x, y, z, x, y - 4, z).inflate(10, 5, 10)
+            if abs(player.x - x) <= 10 and abs(player.z - z) <= 10 and y - 9 <= player.y <= y + 5:
+                fire(player, "construct_beacon", server, level=levels)
     play = getattr(server, "play_sound", None)
     if active:
         primary, secondary = beacon.extra.get("primary"), beacon.extra.get("secondary")

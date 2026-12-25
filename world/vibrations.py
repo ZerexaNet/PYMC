@@ -169,7 +169,10 @@ def post_at_block(server, event: str, pos, entity=None, state: int | None = None
 def post(server, event: str, point, entity=None, state: int | None = None) -> None:
     """GameEventDispatcher.post. ``entity`` and ``state`` are GameEvent.Context: who caused it and
     the affected block."""
-    if getattr(server, "world_storage", None) is None or not _is_valid(event, entity, state):
+    if getattr(server, "world_storage", None) is None:
+        return
+    if not _is_valid(event, entity, state):
+        _avoided(server, event, point, entity)
         return
     players = _players(server)
     if not players:
@@ -184,6 +187,28 @@ def post(server, event: str, point, entity=None, state: int | None = None) -> No
                 squared = (pos[0] - bx) ** 2 + (pos[1] - by) ** 2 + (pos[2] - bz) ** 2
                 if squared <= MAX_RADIUS * MAX_RADIUS:
                     _handle_event(server, pos, squared, event, point, entity, now)
+
+
+def _avoided(server, event: str, point, entity) -> None:
+    """SculkSensorBlockEntity.VibrationUser.canTriggerAvoidVibration: sneaking kept a sensor in reach quiet."""
+    if event not in IGNORE_SNEAKING or not getattr(entity, "sneaking", False) or player_of(entity) is not entity \
+            or getattr(entity, "gamemode", "") == "spectator" or getattr(entity, "advancement_progress", None) is None:
+        return
+    from .advancements import is_complete
+    if is_complete(entity, "adventure/avoid_vibration"):
+        return
+    bx, by, bz = _floor(point)
+    for cx in range((bx - MAX_RADIUS) >> 4, ((bx + MAX_RADIUS) >> 4) + 1):
+        for cz in range((bz - MAX_RADIUS) >> 4, ((bz + MAX_RADIUS) >> 4) + 1):
+            if (cx, cz) not in entity.loaded_chunks:
+                continue
+            for pos in _INDEX.positions(server, cx, cz) or ():
+                name = _block(server, pos)[0]
+                if name != SHRIEKER and name in RADIUS \
+                        and sum((a - b) ** 2 for a, b in zip(pos, (bx, by, bz))) <= RADIUS[name] ** 2:
+                    from .advancement_triggers import fire
+                    fire(entity, "avoid_vibration", server)
+                    return
 
 
 def _is_valid(event: str, entity, state) -> bool:

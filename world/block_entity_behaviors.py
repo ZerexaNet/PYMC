@@ -11,7 +11,7 @@ import random
 import re
 
 from .block_entities import (broadcast_block_entity, ensure, sign_has_message, sign_side)
-from .simple_interactions import (_Use, _consume, _event, _held, _name_props, _set, _sound, _state, _sync, _with)
+from .simple_interactions import (_Use, _consume, _event, _held, _item_used, _name_props, _set, _sound, _state, _sync, _with)
 
 _SIGN_APPLICATORS = {"minecraft:glow_ink_sac", "minecraft:ink_sac", "minecraft:honeycomb"}
 _DYES = ("white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan",
@@ -144,10 +144,12 @@ class Sign(_Use):
         front = is_facing_front_text(conn, name, props, pos)
         if held is not None and _is_applicator(held.item_id) and _may_build(conn) \
                 and not sign.extra.get("waxed") and not _editor_blocks(server, conn, sign):
-            if await _apply_to_sign(conn, server, pos, sign, held.item_id, front):
+            used = held.item_id
+            if await _apply_to_sign(conn, server, pos, sign, used, front):
                 await broadcast_block_entity(server, pos)
                 _event(server, "block_change", pos, conn, state)
                 await _consume(conn)
+                _item_used(conn, server, pos, used)
                 return True
         # useWithoutItem
         if sign.extra.get("waxed"):
@@ -344,6 +346,7 @@ class Jukebox(_Use):
         song = song_of(held.item_id) if held is not None else None
         if song is None:
             return False
+        disc = held.item_id
         box.items[0] = _take_one(conn, held)
         await _consume(conn)
         playing = _with(state, has_record="true")
@@ -352,6 +355,7 @@ class Jukebox(_Use):
         _event(server, "block_change", (x, y, z), conn, state)        # tryInsertIntoJukebox
         from protocol.gamedata import registry_index
         await _broadcast_world_event(server, 1010, x, y, z, registry_index("minecraft:jukebox_song")[song])
+        _item_used(conn, server, (x, y, z), disc)
         return True
 
 
@@ -365,6 +369,7 @@ class Lodestone(_Use):
         if held is None or held.item_id != "minecraft:compass":
             return False
         await _sound(server, (x, y, z), "item.lodestone_compass.lock", 1.0, 1.0)
+        _item_used(conn, server, (x, y, z), "minecraft:compass")
         tracker = {"dimension": "minecraft:overworld", "pos": [x, y, z], "tracked": True}
         if conn.gamemode != "creative" and held.count == 1:
             held.nbt = dict(held.nbt or {}, lodestone_tracker=tracker)

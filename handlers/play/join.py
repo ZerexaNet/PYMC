@@ -851,11 +851,16 @@ async def _update_player_motion_state(conn: Connection, new_y: float, new_on_gro
 
     if previous_on_ground and not new_on_ground:
         conn.fall_start_y = previous_y
+    if getattr(conn, "flying", False):          # resetFallDistance
+        conn.fall_start_y = new_y
 
     if (not previous_on_ground) and new_on_ground:
         fall_distance = conn.fall_start_y - new_y
         if fall_distance > 3.0:
             await _damage_player(conn, max(0.0, fall_distance - 3.0), "摔落", server)
+        if conn.health > 0:
+            from world.advancement_triggers import fire
+            fire(conn, "fall_from_height", server, start=(conn.x, conn.fall_start_y, conn.z))
         conn.fall_start_y = new_y
 
     if new_on_ground:
