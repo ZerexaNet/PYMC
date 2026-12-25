@@ -237,13 +237,12 @@ class CandleCake(_Use):
             await _sound(server, (x, y, z), "block.candle.extinguish")
             _event(server, "block_change", (x, y, z), conn)
             return True
-        if conn.gamemode != "creative" and conn.food >= 20:
-            return False                      # Player.canEat(false) fails: PASS
-        if conn.gamemode != "creative":
-            conn.food = min(20, conn.food + 2)
-            conn.saturation = min(conn.saturation + 0.4, conn.food)
-            from handlers.play.join import _send_update_health
-            await _send_update_health(conn)
+        from .food import can_eat, feed
+        if not can_eat(conn):
+            return False                      # PASS
+        feed(conn, 2, 0.4)
+        from handlers.play.join import _send_update_health
+        await _send_update_health(conn)
         _event(server, "eat", (x, y, z), conn)
         await _set(server, x, y, z, _with(_default("minecraft:cake"), bites="1"))
         await _pop(server, x, y, z, _item(name.split(":")[1][:-len("_cake")]))    # dropResources: the candle

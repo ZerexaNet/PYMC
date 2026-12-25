@@ -1,5 +1,5 @@
 """
-药水效果与玩家的衔接：喝药水、喷溅/滞留药水、牛奶清除、每 tick 结算、
+药水效果与玩家的衔接：喷溅/滞留药水、效果的施加与清除、每 tick 结算、
 Entity Effect / Remove Entity Effect 发包。
 
 效果本体在 world/effects.py。玩家身上的容器挂在 conn.effects
@@ -66,6 +66,14 @@ async def clear_effects(conn) -> None:
     conn.absorption = 0.0
 
 
+async def remove_effect(conn, effect: str) -> None:
+    """LivingEntity.removeEffect"""
+    if container_of(conn).remove(effect):
+        await _send_effect_packet(conn, effect, remove=True)
+        if effect == "absorption":
+            conn.absorption = 0.0
+
+
 async def tick_effects(conn, server) -> None:
     """每游戏刻结算玩家效果（在玩家 tick 中调用）。"""
     container = getattr(conn, "effects", None)
@@ -86,9 +94,8 @@ async def tick_effects(conn, server) -> None:
 
 async def handle_use_item(conn, payload, server) -> bool:
     """
-    Use Item（空中右键）：喝药水 / 喝牛奶 / 扔喷溅与滞留药水。
+    Use Item（空中右键）：开始吃 / 喝（见 item_use.py）、用桶、扔喷溅与滞留药水。
     返回是否处理了该物品（未处理时保持原 TODO 行为）。
-    注：原版喝药水需要 1.6 秒蓄力，这里简化为立即生效。
     """
     from handlers.play.blocks import _acknowledge_block_change
     from protocol.data_types import read_float, read_varint
@@ -123,6 +130,9 @@ async def _use_item(conn, server, hand: int, sequence: int | None) -> bool:
         if clicked is not None and sequence == clicked[0] + 1 and hand == clicked[1] and _within_reach(conn, *clicked[2]):
             hit = clicked[2:]
         return await use_bucket(conn, server, hand, hit)
+    from handlers.play.item_use import begin, use_ticks
+    if use_ticks(held) > 0:
+        return await begin(conn, server, hand, held_slot(conn, hand), held)
     if hand != 0:
         return False
     item_id = held.item_id
@@ -137,29 +147,12 @@ async def _use_item(conn, server, hand: int, sequence: int | None) -> bool:
         await _use_item_on(conn, server, 0, x, y + 1, z, 1, (0.5, 0.0, 0.5), place_at_target=True)
         return True
 
-    from world.advancement_triggers import fire
     from world.vibrations import post
-    if item_id == "minecraft:milk_bucket":
-        fire(conn, "consume_item", server, item=held)
-        await clear_effects(conn)
-        _replace_held(conn, inv, held, "minecraft:bucket")
-        post(server, "item_interact_finish", (conn.x, conn.y, conn.z), conn)
-        await _sync_slot(conn)
-        return True
-
-    if item_id not in ("minecraft:potion", "minecraft:splash_potion",
-                       "minecraft:lingering_potion"):
+    if item_id not in ("minecraft:splash_potion", "minecraft:lingering_potion"):
         return False
 
-    from world.effects import potion_effects
     potion_name = str((held.nbt or {}).get("potion", "water"))
-    if item_id == "minecraft:potion":
-        fire(conn, "consume_item", server, item=held)
-        await apply_effects(conn, potion_effects(potion_name))
-        _replace_held(conn, inv, held, "minecraft:glass_bottle")
-        post(server, "drink", (conn.x, conn.y, conn.z), conn)       # PotionItem.finishUsingItem
-        post(server, "item_interact_finish", (conn.x, conn.y, conn.z), conn)
-    elif item_id == "minecraft:splash_potion":
+    if item_id == "minecraft:splash_potion":
         # 喷溅：以投掷者位置为中心，4 格内玩家按距离缩放时长（原版近似）
         post(server, "projectile_shoot", (conn.x, conn.y + 1.52, conn.z), conn)
         await _splash(conn, server, potion_name, lingering=False)
@@ -242,21 +235,6 @@ def _consume_held(conn, inv, held):
     held.count -= 1
     if held.count <= 0:
         inv.set_slot(conn.selected_hotbar_slot, None)
-
-
-def _replace_held(conn, inv, held, replacement_id):
-    from world.inventory import ItemStack
-    if conn.gamemode in ("creative", "spectator"):
-        return
-    held.count -= 1
-    if held.count <= 0:
-        inv.set_slot(conn.selected_hotbar_slot, ItemStack(replacement_id, 1))
-    else:
-        # 多个药水叠放时空瓶进背包（简化：直接加到背包空格，放不下则丢弃计数）
-        for slot in range(36):
-            if inv.get_held_item_from_slot(slot) is None:
-                inv.set_slot(slot, ItemStack(replacement_id, 1))
-                break
 
 
 async def _sync_slot(conn):

@@ -1800,12 +1800,13 @@ class CakeBehavior(BlockBehavior):
         bites = int(props.get("bites", "0"))
         new_bites = bites + 1
 
-        # Restore hunger
-        if conn.gamemode not in ("creative", "spectator"):
-            conn.food = min(20, conn.food + 2)
-            conn.saturation = min(conn.saturation + 0.4, conn.food)
-            from handlers.play.join import _send_update_health
-            await _send_update_health(conn)
+        # CakeBlock.eat
+        from world.food import can_eat, feed
+        if not can_eat(conn):
+            return False
+        feed(conn, 2, 0.4)
+        from handlers.play.join import _send_update_health
+        await _send_update_health(conn)
 
         from world.vibrations import post_at_block
         post_at_block(server, "eat", (x, y, z), conn)

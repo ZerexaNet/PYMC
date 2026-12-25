@@ -152,8 +152,12 @@ async def _handle_interact(conn: Connection, payload: bytes, server):
         if dx * dx + dy * dy + dz * dz > ATTACK_RANGE_SQUARED:
             return
         from handlers.play.join import _damage_player
+        from world.food import EXHAUSTION_ATTACK, add_exhaustion
+        before = victim.health + getattr(victim, "absorption", 0.0)
         await _damage_player(victim, get_attack_damage(conn, strength, critical),
                              f"player:{conn.username}", server)
+        if victim.health + getattr(victim, "absorption", 0.0) < before:
+            add_exhaustion(conn, EXHAUSTION_ATTACK)
         # 击退: Set Entity Velocity 发给被攻击的玩家本人
         from protocol.data_types import write_varint, write_short
         from protocol.packet_map import get_clientbound_packet
@@ -178,6 +182,8 @@ async def _handle_interact(conn: Connection, payload: bytes, server):
     killed = damage_mob(server, entity, damage, source=conn)
     if not killed and entity.health + getattr(entity, "absorption", 0.0) >= health_before:
         return  # absorbed by the invulnerability window: no hurt effect, no knockback
+    from world.food import EXHAUSTION_ATTACK, add_exhaustion
+    add_exhaustion(conn, EXHAUSTION_ATTACK)
     await _broadcast_entity_hurt(server, entity.entity_id, entity.x, entity.z,
                                  attacker=conn, dead=killed)
     if not killed:

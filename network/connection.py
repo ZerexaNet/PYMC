@@ -62,6 +62,8 @@ class Connection:
         self.health: float = 20.0
         self.food: int = 20
         self.saturation: float = 5.0
+        self.exhaustion: float = 0.0        # FoodData.exhaustionLevel (world/food.py)
+        self.food_tick_timer: int = 0
         self.experience_total: int = 0
         self.experience_level: int = 0
         self.experience_progress: float = 0.0

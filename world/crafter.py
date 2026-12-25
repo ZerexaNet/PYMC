@@ -95,15 +95,15 @@ def comparator_signal(container) -> int:
 
 def result_for(container):
     """CrafterMenu.refreshRecipeResult / CrafterBlock.getPotentialResults: the first crafting
-    recipe for the grid (special recipes are not crafted here)."""
-    from .crafting import match_crafting_grid
+    recipe for the grid (of the special recipes only suspicious stew)."""
+    from .crafting import crafted_nbt, match_crafting_grid
     from .inventory import ItemStack
     names = ["" if _empty(stack) else stack.item_id for stack in container.items[:GRID]]
     found = match_crafting_grid(names, 3)
     if found is None:
         return None
     item_id, count = found
-    return ItemStack(item_id, int(count))
+    return ItemStack(item_id, int(count), nbt=crafted_nbt(names, item_id))
 
 
 def remaining_items(container) -> list:

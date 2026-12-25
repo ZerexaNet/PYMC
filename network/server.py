@@ -366,6 +366,8 @@ class MinecraftServer:
             "health": conn.health,
             "food": conn.food,
             "saturation": conn.saturation,
+            "exhaustion": conn.exhaustion,
+            "food_tick_timer": conn.food_tick_timer,
             "experience_total": conn.experience_total,
             "experience_level": conn.experience_level,
             "experience_progress": conn.experience_progress,
