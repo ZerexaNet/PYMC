@@ -189,9 +189,10 @@ public:
     // 生电 switches (world/tech_features.py, NATIVE_IDS); defaults are vanilla
     enum { RULE_QUASI_CONNECTIVITY = 0, RULE_ZERO_TICK_PISTONS = 1, RULE_PISTON_DUPLICATION = 2,
            RULE_MAX_CHAINED_UPDATES = 3, RULE_BUD = 4, RULE_RAIL_DUP = 5, RULE_CARPET_DUP = 6,
-           RULE_GRAVITY_DUP = 7, RULE_COUNT = 8 };
+           RULE_GRAVITY_DUP = 7, RULE_HOPPER_COUNTER = 8, RULE_COUNT = 9 };
     bool rule_qc = true, rule_zero_tick = true, rule_piston_dup = true, rule_bud = true,
          rule_rail_dup = true, rule_carpet_dup = true, rule_gravity_dup = true;
+    bool rule_hopper_counter = false;     // Carpet hopperCounters: not vanilla, off by default
     int64_t rule_max_chained = 1000000;
     bool set_rule(int id, int64_t value) {
         switch (id) {
@@ -203,6 +204,7 @@ public:
             case RULE_RAIL_DUP: rule_rail_dup = value != 0; return true;
             case RULE_CARPET_DUP: rule_carpet_dup = value != 0; return true;
             case RULE_GRAVITY_DUP: rule_gravity_dup = value != 0; return true;
+            case RULE_HOPPER_COUNTER: rule_hopper_counter = value != 0; return true;
         }
         return false;
     }
@@ -216,6 +218,7 @@ public:
             case RULE_RAIL_DUP: return rule_rail_dup;
             case RULE_CARPET_DUP: return rule_carpet_dup;
             case RULE_GRAVITY_DUP: return rule_gravity_dup;
+            case RULE_HOPPER_COUNTER: return rule_hopper_counter;
         }
         return -1;
     }

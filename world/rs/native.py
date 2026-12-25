@@ -28,7 +28,7 @@ from .core import name_of
 
 logger = logging.getLogger("PyMC.红石")
 
-ABI_VERSION = 11
+ABI_VERSION = 12
 
 LOAD_CHUNK = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_uint16))
 CONTAINER_SIGNAL = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
@@ -97,6 +97,7 @@ def _declare(lib):
     lib.vrs_set_hopper_callbacks.argtypes = [INV_GET, CAN_PLACE, TAKE, GIVE, PICKUP, COMPOST, i]
     lib.vrs_tick_hopper_minecarts.argtypes = [i32p, ctypes.POINTER(d), ctypes.POINTER(ctypes.c_uint8), i]
     for name in ("vrs_drain_changes", "vrs_drain_effects", "vrs_drain_actions", "vrs_drain_hopper_changes",
+                 "vrs_drain_hopper_counted",
                  "vrs_export_ticks", "vrs_export_comparators"):
         getattr(lib, name).argtypes = [i32p, i]
     lib.vrs_tick_hoppers.argtypes = [i32p, i]
@@ -556,6 +557,13 @@ class NativeRedstoneEngine(RedstoneEngine):
         if hoppers:
             arr = (ctypes.c_int32 * (len(hoppers) * 3))(*chain.from_iterable(hoppers))
             lib.vrs_tick_hoppers(arr, len(hoppers))
+            counted = self._drain(lib.vrs_drain_hopper_counted, 3)
+            if counted:
+                from .. import hopper_counter
+                for color, key, count in counted:
+                    proto = self._item_proto[key] if 0 < key < len(self._item_proto) else None
+                    if proto is not None:
+                        hopper_counter.add(self.server, color, proto.item_id, count)
         try:
             from ..minecart import hopper_minecarts
             carts = hopper_minecarts(self.server)

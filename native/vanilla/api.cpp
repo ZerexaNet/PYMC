@@ -35,7 +35,7 @@ static std::recursive_mutex M;
 
 static Pos P(int x, int y, int z) { return Pos{x, y, z}; }
 
-VRS_API int vrs_version() { return 11; }
+VRS_API int vrs_version() { return 12; }
 
 // Light: opacity/emission tables by state id (set once), then one call per chunk.
 VRS_API void vrs_light_set_tables(const uint8_t* opacity, const uint8_t* emission, int n) {
@@ -114,6 +114,12 @@ VRS_API int vrs_init(const char* blocks_json) {
     G = L;
     H = new Hoppers();
     H->B_COMPOSTER = L->table.index_of("minecraft:composter");
+    static const char* DYES[16] = {"white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
+                                   "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"};
+    for (int c = 0; c < 16; c++) {
+        int b = L->table.index_of(std::string("minecraft:") + DYES[c] + "_wool");
+        if (b >= 0) H->wool_color[b] = c;
+    }
     return 1;
 }
 
@@ -352,6 +358,18 @@ VRS_API int vrs_drain_hopper_changes(int32_t* out, int cap) {
         out[i * 4] = o.kind; out[i * 4 + 1] = o.a; out[i * 4 + 2] = o.b; out[i * 4 + 3] = o.c;
     }
     H->changed.erase(H->changed.begin(), H->changed.begin() + n);
+    return n;
+}
+
+// hopper counter (Carpet hopperCounters): wool colour, item key, count per swallowed stack
+VRS_API int vrs_drain_hopper_counted(int32_t* out, int cap) {
+    LOCK;
+    int n = std::min((int)H->counted.size(), cap);
+    for (int i = 0; i < n; i++) {
+        const Counted& k = H->counted[i];
+        out[i * 3] = k.color; out[i * 3 + 1] = k.item; out[i * 3 + 2] = k.count;
+    }
+    H->counted.erase(H->counted.begin(), H->counted.begin() + n);
     return n;
 }
 

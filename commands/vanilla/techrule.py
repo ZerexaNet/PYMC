@@ -64,7 +64,7 @@ def register(manager):
 
     cmd = Command(
         name="techrule",
-        description="查看和切换生电特性开关 (TNT/铁轨/地毯复制、准连接、BUD、0t、连锁更新上限)",
+        description="查看和切换生电特性开关 (TNT/铁轨/地毯复制、准连接、BUD、0t、连锁更新上限、漏斗计数器)",
         usage="techrule [开关] [值|default]",
         permission="command.gamerule",
     )

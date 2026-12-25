@@ -15,7 +15,11 @@ core.py 中的检查点）；C++ 原生引擎保存一份副本，创建引擎�
 未提供开关的机制：
 - update-suppression（更新抑制）：本引擎没有可独立开关的更新抑制路径
   （更新链过深时只是截断并打日志），不做假开关；连锁更新上限见上。
-- hopper-counter（漏斗计数器）：没有计数模式，不做假开关。
+
+另有非原版功能开关（默认 ``false``，开启后才生效）：
+- hopper-counter（漏斗计数器，Carpet hopperCounters）：指向羊毛的漏斗按颜色
+  计数并销毁物品，/counter 查看和重置，见 world/hopper_counter.py。漏斗只在
+  C++ 引擎里实现，所以只在 C++ 引擎下生效。
 """
 
 from __future__ import annotations
@@ -36,6 +40,11 @@ FEATURES = {
     "gravity-block-duping": "重力方块复制（沙/砂砾/混凝土粉末/铁砧等可被活塞推动）",
 }
 
+# 配置键 -> 说明（非原版功能开关，默认 false）
+EXTRAS = {
+    "hopper-counter": "漏斗计数器（Carpet）：指向羊毛的漏斗按颜色计数并销毁物品，/counter 查看/重置",
+}
+
 # 配置键 -> (默认值, 说明)（整数设置）
 LIMITS = {
     "max-chained-neighbor-updates": (1000000, "连锁方块更新上限（原版配置项），超过后跳过剩余更新；负数为不限"),
@@ -45,9 +54,10 @@ LIMITS = {
 NATIVE_IDS = {
     "quasi-connectivity": 0, "zero-tick-piston": 1, "tnt-duplication": 2, "max-chained-neighbor-updates": 3,
     "bud-switch": 4, "rail-duplication": 5, "carpet-duping": 6, "gravity-block-duping": 7,
+    "hopper-counter": 8,
 }
 
-_flags = {key: True for key in FEATURES}
+_flags = {key: True for key in FEATURES} | {key: False for key in EXTRAS}
 _limits = {key: default for key, (default, _) in LIMITS.items()}
 _listeners: list = []          # weak references to callables (name, value)
 
@@ -61,15 +71,19 @@ def limit(name: str) -> int:
 
 
 def names() -> list[str]:
-    return list(FEATURES) + list(LIMITS)
+    return list(FEATURES) + list(EXTRAS) + list(LIMITS)
 
 
 def default(name: str):
-    return LIMITS[name][0] if name in LIMITS else True
+    if name in LIMITS:
+        return LIMITS[name][0]
+    return name not in EXTRAS
 
 
 def description(name: str) -> str:
-    return LIMITS[name][1] if name in LIMITS else FEATURES[name]
+    if name in LIMITS:
+        return LIMITS[name][1]
+    return EXTRAS[name] if name in EXTRAS else FEATURES[name]
 
 
 def get(name: str):
@@ -83,7 +97,7 @@ def parse(name: str, raw):
             return int(raw)
         except (TypeError, ValueError):
             raise ValueError(f"{name} 需要整数") from None
-    if name not in FEATURES:
+    if name not in FEATURES and name not in EXTRAS:
         raise ValueError(f"未知开关: {name}")
     if isinstance(raw, bool):
         return raw
@@ -140,7 +154,8 @@ def apply_config(config: dict) -> list[str]:
 
 
 def disabled_features() -> list[str]:
-    return [key for key, value in _flags.items() if not value]
+    """Vanilla behaviours switched off (non-vanilla extras are not counted)."""
+    return [key for key in FEATURES if not _flags[key]]
 
 
 def reset() -> None:

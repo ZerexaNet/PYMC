@@ -36,6 +36,7 @@ DEFAULT_DATA = {
             "permissions": [
                 "command.help",
                 "command.list",
+                "command.counter",
                 "command.me",
                 "command.msg",
                 "command.tell",
