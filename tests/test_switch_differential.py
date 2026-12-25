@@ -152,7 +152,8 @@ def _final(script):
 
 
 # (switch, value away from the vanilla default)
-SETTINGS = [(key, False) for key in tech_features.FEATURES] + [
+# update-suppression only shows with a low chain limit or a failing update: tests/test_update_suppression.py
+SETTINGS = [(key, False) for key in tech_features.FEATURES if key != "update-suppression"] + [
     ("max-chained-neighbor-updates", 0),
     ("max-chained-neighbor-updates", 1),
     ("max-chained-neighbor-updates", 8),

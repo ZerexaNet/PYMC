@@ -12,9 +12,11 @@ core.py 中的检查点）；C++ 原生引擎保存一份副本，创建引擎�
 
 可在 server.properties 中配置，也可以用 ``/techrule`` 在运行中切换。
 
-未提供开关的机制：
-- update-suppression（更新抑制）：本引擎没有可独立开关的更新抑制路径
-  （更新链过深时只是截断并打日志），不做假开关；连锁更新上限见上。
+``update-suppression``（更新抑制）为 ``true`` 时连锁更新上限生效；更新链中出现
+异常时整条链中断，已改的方块保留，记日志，服务器继续运行（原版在计划刻里出
+异常会崩服，这里不会）。为 ``false`` 时不设上限，出错的更新只跳过它自己，其余
+照常跑完。查过 1.21.1 的方块代码，没有找到能自然触发异常的办法，所以平时起
+作用的只有连锁更新上限。
 
 另有非原版功能开关（默认 ``false``，开启后才生效）：
 - hopper-counter（漏斗计数器，Carpet hopperCounters）：指向羊毛的漏斗按颜色
@@ -37,6 +39,7 @@ FEATURES = {
     "zero-tick-piston": "0t 活塞（同刻快速收回、粘性活塞甩出方块）；关闭后等推出完成再收回",
     "rail-duplication": "铁轨复制（铁轨可被活塞推动）",
     "carpet-duping": "地毯复制（地毯可被活塞推动而非破坏）",
+    "update-suppression": "更新抑制（连锁更新上限生效，链中出错则中断整条链）；关闭后不设上限，出错的更新只跳过自己",
     "gravity-block-duping": "重力方块复制（沙/砂砾/混凝土粉末/铁砧等可被活塞推动）",
 }
 
@@ -54,7 +57,7 @@ LIMITS = {
 NATIVE_IDS = {
     "quasi-connectivity": 0, "zero-tick-piston": 1, "tnt-duplication": 2, "max-chained-neighbor-updates": 3,
     "bud-switch": 4, "rail-duplication": 5, "carpet-duping": 6, "gravity-block-duping": 7,
-    "hopper-counter": 8,
+    "hopper-counter": 8, "update-suppression": 9,
 }
 
 _flags = {key: True for key in FEATURES} | {key: False for key in EXTRAS}

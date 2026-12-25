@@ -184,6 +184,9 @@ class Level:
         self._chain_depth = 0
         self._chain_count = 0
         self._chain_warned = False
+        self.update_errors = 0                  # updates that raised, in total
+        self.last_error = None                  # (pos, exception) not logged yet
+        self.test_faults: set = set()           # tests only: updates at these positions raise
         # piston moves in progress (tnt-duplication off): captured source -> [state, target, lost]
         self._move_windows: list = []
 
@@ -256,6 +259,9 @@ class Level:
             return False
         moved = bool(flags & UPDATE_MOVE_BY_PISTON)
         self._write(pos, state)
+        # clients always get the final state (vanilla flag 2 only changes when they hear of it),
+        # also when an update below fails
+        self.client_changes[pos] = state
         # LevelChunk.setBlockState: onRemove of the old state, onPlace of the new one
         self.block(old).on_remove(self, old, pos, state, moved)
         if self.raw(pos) != state:
@@ -263,8 +269,6 @@ class Level:
         self.block(state).on_place(self, state, pos, old, moved)
         if self.raw(pos) != state:
             return True
-        # clients always get the final state (vanilla flag 2 only changes when they hear of it)
-        self.client_changes[pos] = state
         if flags & UPDATE_NEIGHBORS:
             self.update_neighbors_at(pos, name_of(old))
             if self.block(state).has_analog_output(state):
@@ -313,7 +317,8 @@ class Level:
             self._chain_count = 0
             self._chain_warned = False
         from .. import tech_features
-        limit = tech_features.limit("max-chained-neighbor-updates")
+        limit = tech_features.limit("max-chained-neighbor-updates") \
+            if tech_features.enabled("update-suppression") else -1
         skip = 0 <= limit <= self._chain_count
         self._chain_count += 1
         if skip:
@@ -326,6 +331,25 @@ class Level:
 
     def _chain_exit(self):
         self._chain_depth -= 1
+
+    def update_failed(self, pos, error: Exception):
+        """An update raised: the engine logs it at the end of the step."""
+        self.update_errors += 1
+        self.last_error = (pos, error)
+
+    def _skip_failed(self, pos, error: Exception) -> bool:
+        """A neighbour or shape update raised. Vanilla (update-suppression on): False, the exception
+        leaves through the whole chain, up to the scheduled tick, block event, moving piston or engine
+        call that started it; blocks already set stay. Off: True, only this update is skipped."""
+        from .. import tech_features
+        if tech_features.enabled("update-suppression"):
+            return False
+        self.update_failed(pos, error)
+        return True
+
+    def _fault_check(self, pos):
+        if pos in self.test_faults:
+            raise RuntimeError("injected fault")
 
     def _bud_switch_recheck(self, pos):
         """bud-switch off: pistons near any block update re-check their power (no BUD)."""
@@ -348,7 +372,12 @@ class Level:
         state = self.raw(pos)
         if state is None:
             return
-        self.block(state).neighbor_changed(self, state, pos, source_block, from_pos, moved)
+        try:
+            self._fault_check(pos)
+            self.block(state).neighbor_changed(self, state, pos, source_block, from_pos, moved)
+        except Exception as error:
+            if not self._skip_failed(pos, error):
+                raise
 
     def neighbor_changed(self, pos, source_block: str, from_pos, moved: bool = False):
         if not self._chain_enter(pos):
@@ -387,8 +416,12 @@ class Level:
             if not self._chain_enter(npos):
                 continue
             try:
+                self._fault_check(npos)
                 new = self.block(nstate).update_shape(self, nstate, OPP[direction], state, npos, pos)
                 self.update_or_destroy(nstate, new, npos, flags, recursion)
+            except Exception as error:
+                if not self._skip_failed(npos, error):
+                    raise
             finally:
                 self._chain_exit()
 
@@ -400,8 +433,12 @@ class Level:
         if not self._chain_enter(pos):
             return
         try:
+            self._fault_check(pos)
             new = self.block(state).update_shape(self, state, direction, neighbor_state, pos, neighbor_pos)
             self.update_or_destroy(state, new, pos, flags, recursion)
+        except Exception as error:
+            if not self._skip_failed(pos, error):
+                raise
         finally:
             self._chain_exit()
 
@@ -517,8 +554,8 @@ class Level:
                 continue
             try:
                 self.block(state).tick(self, state, pos)
-            except RecursionError:
-                logger.warning(f"Redstone update chain too deep at {pos}")
+            except Exception as error:
+                self.update_failed(pos, error)
         self._running_ticks = set()
 
     def pending_ticks(self):
@@ -546,8 +583,8 @@ class Level:
             try:
                 if self.block(state).trigger_event(self, state, pos, event_id, param):
                     self.block_actions.append((pos, block, event_id, param))
-            except RecursionError:
-                logger.warning(f"Redstone update chain too deep at {pos}")
+            except Exception as error:
+                self.update_failed(pos, error)
 
     # -------------------------------------------------------- block entities
 
@@ -555,4 +592,7 @@ class Level:
         for pos in list(self.moving_pistons):
             entity = self.moving_pistons.get(pos)
             if entity is not None:
-                entity.tick(self)
+                try:
+                    entity.tick(self)
+                except Exception as error:
+                    self.update_failed(pos, error)

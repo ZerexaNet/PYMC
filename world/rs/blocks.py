@@ -291,8 +291,10 @@ class RedstoneWire(Block):
 
     def calculate_target_strength(self, level, pos) -> int:
         RedstoneWire.should_signal = False
-        i = level.get_best_neighbor_signal(pos)
-        RedstoneWire.should_signal = True
+        try:
+            i = level.get_best_neighbor_signal(pos)
+        finally:
+            RedstoneWire.should_signal = True
         j = 0
         if i < 15:
             above_conducts = is_conductor(level.get(rel(pos, "up")))

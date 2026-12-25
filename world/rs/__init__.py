@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
+from contextlib import contextmanager
 from functools import lru_cache
 
 from .core import (
@@ -60,22 +62,55 @@ class RedstoneEngine:
         self.pending_effects: list = []
         self._load_ticks()
 
+    # ------------------------------------------------------- failed updates
+
+    ERROR_LOG_INTERVAL = 1.0        # seconds; a failing clock must not flood the log
+    _errors_logged = 0
+    _next_error_log = 0.0
+
+    @contextmanager
+    def _step(self, pos=None):
+        """One call into the engine. An exception ends its update chain (see Level._skip_failed):
+        it is logged, the blocks already set stay, and the server goes on."""
+        try:
+            yield
+        except Exception as error:
+            self.level.update_failed(pos, error)
+        finally:
+            self._finish_step()
+
+    @property
+    def update_errors(self) -> int:
+        """Block updates that raised since the engine was created."""
+        return self.level.update_errors
+
+    def _last_error(self):
+        """(position, exception or message) of the last failed update."""
+        return self.level.last_error
+
+    def _log_errors(self):
+        total = self.update_errors
+        if total == self._errors_logged or time.monotonic() < self._next_error_log:
+            return
+        pos, error = self._last_error()
+        logger.error(f"方块更新出错 {total - self._errors_logged} 次, 最后一次在 {pos}: {error!r}",
+                     exc_info=error if isinstance(error, BaseException) else None)
+        self._errors_logged = total
+        self._next_error_log = time.monotonic() + self.ERROR_LOG_INTERVAL
+
     # ----------------------------------------------------------------- tick
 
     def tick(self):
         level = self.level
         level.game_time += 1
-        try:
+        with self._step():
             level.run_scheduled_ticks()
             level.run_block_events()
             level.tick_block_entities()
-        except RecursionError:
-            logger.warning("Redstone update chain too deep; rest of this tick skipped")
-        finally:
-            self._finish_step()
 
     def _finish_step(self):
         level = self.level
+        self._log_errors()
         self._handle_effects()
         level.flush()
         self.visual_updates.extend((x, y, z, s) for (x, y, z), s in level.client_changes.items())
@@ -102,7 +137,7 @@ class RedstoneEngine:
         if old == state:
             return
         reg = registry()
-        try:
+        with self._step(pos):
             shaper = getattr(reg.get(name_of(state)), "placement_state", None)
             if shaper is not None and name_of(state) != name_of(old):
                 # getStateForPlacement of wires/strings depends on the neighbours
@@ -128,17 +163,13 @@ class RedstoneEngine:
                 placed_by = getattr(behaviour, "on_placed_by_player", None)
                 if placed_by is not None and state and by_player:
                     placed_by(level, state, pos)
-        except RecursionError:
-            logger.warning(f"Redstone update chain too deep after change at {pos}")
-        finally:
-            self._finish_step()
 
     def on_container_changed(self, x: int, y: int, z: int):
         level = self.level
         pos = (int(x), int(y), int(z))
         state = level.get(pos)
-        level.update_neighbour_for_output_signal(pos, name_of(state))
-        self._finish_step()
+        with self._step(pos):
+            level.update_neighbour_for_output_signal(pos, name_of(state))
 
     def on_player_interact(self, x: int, y: int, z: int, player) -> bool:
         level = self.level
@@ -148,11 +179,9 @@ class RedstoneEngine:
         name = name_of(state)
         if name == "minecraft:redstone_wire" and _holds_placeable_item(player):
             return False
-        try:
+        handled = True      # also after an error: the click is over
+        with self._step(pos):
             handled = registry().get(name).use(level, state, pos, player)
-        except RecursionError:
-            handled = True
-        self._finish_step()
         return handled
 
     def on_lightning_strike(self, x: int, y: int, z: int):
@@ -161,9 +190,9 @@ class RedstoneEngine:
         pos = (int(x), int(y), int(z))
         level._chunks.clear()
         state = level.raw(pos)
-        if state is not None:
-            registry().get(name_of(state)).lightning_strike(level, state, pos)
-        self._finish_step()
+        with self._step(pos):
+            if state is not None:
+                registry().get(name_of(state)).lightning_strike(level, state, pos)
 
     def on_sculk_activate(self, x: int, y: int, z: int, power: int, frequency: int) -> bool:
         """SculkSensorBlock.activate: a vibration arrived. False when the sensor was not inactive."""
@@ -172,8 +201,9 @@ class RedstoneEngine:
         level._chunks.clear()
         state = level.raw(pos)
         activate = getattr(registry().get(name_of(state)), "activate", None) if state is not None else None
-        done = activate is not None and activate(level, state, pos, int(power), int(frequency))
-        self._finish_step()
+        done = False
+        with self._step(pos):
+            done = activate is not None and activate(level, state, pos, int(power), int(frequency))
         return bool(done)
 
     def signal_at(self, x: int, y: int, z: int, direction: str) -> int:
@@ -191,8 +221,8 @@ class RedstoneEngine:
         behaviour = registry().get(name_of(state))
         inside = getattr(behaviour, "entity_inside", None)
         if inside is not None:
-            inside(level, state, pos)
-            self._finish_step()
+            with self._step(pos):
+                inside(level, state, pos)
 
     def on_projectile_hit(self, x: int, y: int, z: int):
         pass

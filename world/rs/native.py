@@ -28,7 +28,7 @@ from .core import name_of
 
 logger = logging.getLogger("PyMC.红石")
 
-ABI_VERSION = 13
+ABI_VERSION = 14
 
 LOAD_CHUNK = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_uint16))
 CONTAINER_SIGNAL = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
@@ -116,6 +116,9 @@ def _declare(lib):
     lib.vrs_get_rule.argtypes = [i]
     lib.vrs_get_rule.restype = ctypes.c_int64
     lib.vrs_skipped_updates.restype = ctypes.c_int64
+    lib.vrs_update_errors.restype = ctypes.c_int64
+    lib.vrs_last_update_error.argtypes = [i32p, ctypes.c_char_p, i]
+    lib.vrs_last_update_error.restype = None
     vp = ctypes.c_void_p
     lib.vrs_light_set_tables.argtypes = [vp, vp, i]
     lib.vrs_light_compute.argtypes = [vp, i, vp, vp]
@@ -551,8 +554,7 @@ class NativeRedstoneEngine(RedstoneEngine):
 
     def tick(self):
         lib = self.lib
-        if not lib.vrs_tick():
-            logger.warning("Native redstone tick failed")
+        lib.vrs_tick()
         skipped = lib.vrs_skipped_updates()
         if skipped != self._skipped_updates:
             logger.warning(f"Too many chained neighbor updates. Skipped {skipped - self._skipped_updates} updates")
@@ -596,8 +598,7 @@ class NativeRedstoneEngine(RedstoneEngine):
             chunk = storage.load_generated_chunk(int(x) >> 4, int(z) >> 4)
             if chunk is not None:
                 new = int(chunk[int(y) + 64][int(z) & 15][int(x) & 15])
-        if not self.lib.vrs_block_changed(int(x), int(y), int(z), old, new, 1 if by_player else 0, int(flags)):
-            logger.warning(f"Native redstone update failed after change at {(x, y, z)}")
+        self.lib.vrs_block_changed(int(x), int(y), int(z), old, new, 1 if by_player else 0, int(flags))
         self._finish_step()
 
     def mirror_block(self, x: int, y: int, z: int, state: int):
@@ -651,7 +652,17 @@ class NativeRedstoneEngine(RedstoneEngine):
             if n < cap:
                 return rows
 
+    @property
+    def update_errors(self) -> int:
+        return self.lib.vrs_update_errors()
+
+    def _last_error(self):
+        pos, text = (ctypes.c_int32 * 3)(), ctypes.create_string_buffer(256)
+        self.lib.vrs_last_update_error(pos, text, len(text))
+        return tuple(pos), text.value.decode("utf-8", "replace")
+
     def _finish_step(self):
+        self._log_errors()
         lib = self.lib
         events = self._game_events
         for kind, x, y, z, a, b in self._drain(lib.vrs_drain_effects, 6):

@@ -162,7 +162,7 @@ python main.py --nogui
 - `chunk-decode-cache`：解码后的区块缓存数量，每个约 1.2 MB，默认 64
 - `redstone-chunk-cache`：原生红石引擎保留的区块数，每个约 196 KB，默认 256
 - `anvil-too-expensive-limit`：铁砧合并费用达到 40 级时是否禁止取出（原版为 `true`；设为 `false` 后不限制费用，等级足够即可取出）
-- 生电特性开关（默认 `true` = 原版行为，设为 `false` 真正禁用对应机制，Python 与 C++ 引擎都支持，可用 `/techrule` 运行中切换）：`tnt-duplication`（TNT 复制）、`quasi-connectivity`（准连接）、`bud-switch`（BUD）、`zero-tick-piston`（0t 活塞）、`rail-duplication`（铁轨可被活塞推动）、`carpet-duping`（地毯可被活塞推动）、`gravity-block-duping`（沙/砂砾/混凝土粉末/铁砧可被活塞推动）、`max-chained-neighbor-updates`（原版连锁更新上限，超过后跳过剩余更新）。更新抑制与漏斗计数器在本引擎没有可独立开关的机制，未提供假开关。
+- 生电特性开关（默认 `true` = 原版行为，设为 `false` 真正禁用对应机制，Python 与 C++ 引擎都支持，可用 `/techrule` 运行中切换）：`tnt-duplication`（TNT 复制）、`quasi-connectivity`（准连接）、`bud-switch`（BUD）、`zero-tick-piston`（0t 活塞）、`rail-duplication`（铁轨可被活塞推动）、`carpet-duping`（地毯可被活塞推动）、`gravity-block-duping`（沙/砂砾/混凝土粉末/铁砧可被活塞推动）、`max-chained-neighbor-updates`（原版连锁更新上限，超过后跳过剩余更新）、`update-suppression`（更新抑制：上限生效，更新链中出错则中断整条链；关闭后不设上限，出错的更新只跳过自己）。非原版开关（默认 `false`）：`hopper-counter`（Carpet 漏斗计数器，`/counter` 查看）。
 - `permissions-file`：权限文件路径
 - `join-immediate-radius`：玩家入服时优先同步的近距离区块半径
 - `min-protocol-version` / `max-protocol-version`：允许的协议版本范围 (默认 47-770)
