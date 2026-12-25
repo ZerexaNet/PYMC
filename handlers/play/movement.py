@@ -144,6 +144,8 @@ async def _handle_player_on_ground(conn: Connection, payload: bytes, server):
     from handlers.play.join import _update_player_motion_state
     await _update_player_motion_state(conn, conn.y, on_ground, server)
     conn.on_ground = on_ground
+    from world.vibrations import player_moved
+    player_moved(server, conn)
 
 
 def _handle_held_item_slot(conn: Connection, payload: bytes):
@@ -157,6 +159,8 @@ def _handle_held_item_slot(conn: Connection, payload: bytes):
 
 async def _notify_block_inside(conn: Connection, server):
     """Pressure plates and similar: tell the redstone engine which block the player stands in."""
+    from world.vibrations import player_moved
+    player_moved(server, conn)
     from world.random_ticks import on_step
     await on_step(conn, server)
     engine = getattr(server, "redstone_engine", None)

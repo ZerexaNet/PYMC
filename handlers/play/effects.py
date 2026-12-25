@@ -106,9 +106,11 @@ async def handle_use_item(conn, payload, server) -> bool:
         await _use_item_on(conn, server, 0, x, y + 1, z, 1, (0.5, 0.0, 0.5), place_at_target=True)
         return True
 
+    from world.vibrations import post
     if item_id == "minecraft:milk_bucket":
         await clear_effects(conn)
         _replace_held(conn, inv, held, "minecraft:bucket")
+        post(server, "item_interact_finish", (conn.x, conn.y, conn.z), conn)
         await _sync_slot(conn)
         return True
 
@@ -121,6 +123,8 @@ async def handle_use_item(conn, payload, server) -> bool:
     if item_id == "minecraft:potion":
         await apply_effects(conn, potion_effects(potion_name))
         _replace_held(conn, inv, held, "minecraft:glass_bottle")
+        post(server, "drink", (conn.x, conn.y, conn.z), conn)       # PotionItem.finishUsingItem
+        post(server, "item_interact_finish", (conn.x, conn.y, conn.z), conn)
     elif item_id == "minecraft:splash_potion":
         # 喷溅：以投掷者位置为中心，4 格内玩家按距离缩放时长（原版近似）
         await _splash(conn, server, potion_name, lingering=False)

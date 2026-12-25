@@ -80,6 +80,10 @@ class RedstoneEngine:
         level.flush()
         self.visual_updates.extend((x, y, z, s) for (x, y, z), s in level.client_changes.items())
         level.client_changes.clear()
+        if level.game_events:
+            from .. import vibrations
+            events, level.game_events = level.game_events, []
+            vibrations.post_block_events(self.server, events)
 
     # ------------------------------------------------------ external changes
 
@@ -161,6 +165,22 @@ class RedstoneEngine:
             registry().get(name_of(state)).lightning_strike(level, state, pos)
         self._finish_step()
 
+    def on_sculk_activate(self, x: int, y: int, z: int, power: int, frequency: int) -> bool:
+        """SculkSensorBlock.activate: a vibration arrived. False when the sensor was not inactive."""
+        level = self.level
+        pos = (int(x), int(y), int(z))
+        level._chunks.clear()
+        state = level.raw(pos)
+        activate = getattr(registry().get(name_of(state)), "activate", None) if state is not None else None
+        done = activate is not None and activate(level, state, pos, int(power), int(frequency))
+        self._finish_step()
+        return bool(done)
+
+    def signal_at(self, x: int, y: int, z: int, direction: str) -> int:
+        """Level.getSignal(pos, direction)"""
+        self.level._chunks.clear()
+        return self.level.get_signal((int(x), int(y), int(z)), direction)
+
     def on_entity_move(self, x: int, y: int, z: int):
         """An entity is inside the block at (x, y, z): pressure plates."""
         level = self.level
@@ -229,6 +249,7 @@ class RedstoneEngine:
             self.level.update_neighbour_for_output_signal((x, y, z), payload.get("block", ""))
             return
         self.pending_effects.append(("sound", {"pos": (x, y, z), "sound": "minecraft:block.dispenser.fail"}))
+        self.level.game_event((x, y, z), "block_activate")
 
     # ---------------------------------------------------------- persistence
 
@@ -250,7 +271,8 @@ class RedstoneEngine:
         if path is None:
             return
         data = {"ticks": [[list(pos), block, delay, priority] for pos, block, delay, priority in level.pending_ticks()],
-                "comparators": [[list(pos), value] for pos, value in level.comparator_output.items() if value]}
+                "comparators": [[list(pos), value] for pos, value in level.comparator_output.items() if value],
+                "sculk": [[list(pos), value] for pos, value in level.sculk_frequency.items()]}
         try:
             with open(path + ".tmp", "w", encoding="utf-8") as f:
                 json.dump(data, f)
@@ -271,6 +293,8 @@ class RedstoneEngine:
             self.level.schedule_tick(tuple(pos), block, max(1, int(delay)), int(priority))
         for pos, value in data.get("comparators", []):
             self.level.comparator_output[tuple(pos)] = int(value)
+        for pos, value in data.get("sculk", []):
+            self.level.sculk_frequency[tuple(pos)] = int(value)
 
     def comparator_outputs(self) -> dict:
         return dict(self.level.comparator_output)

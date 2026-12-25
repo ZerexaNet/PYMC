@@ -28,7 +28,7 @@ from .core import name_of
 
 logger = logging.getLogger("PyMC.红石")
 
-ABI_VERSION = 12
+ABI_VERSION = 13
 
 LOAD_CHUNK = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_uint16))
 CONTAINER_SIGNAL = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
@@ -43,13 +43,16 @@ COMPOST = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_int)
 
 CHUNK_BYTES = 384 * 16 * 16 * 2
 
-FX_DROP, FX_SOUND, FX_NOTE, FX_DISPENSE, FX_PRIME_TNT, FX_BURNOUT, FX_CRAFT = 1, 2, 3, 4, 5, 6, 7
+FX_DROP, FX_SOUND, FX_NOTE, FX_DISPENSE, FX_PRIME_TNT, FX_BURNOUT, FX_CRAFT, FX_GAME_EVENT = 1, 2, 3, 4, 5, 6, 7, 8
+GAME_EVENTS = {1: "block_activate", 2: "block_deactivate", 3: "block_attach", 4: "block_detach", 5: "block_open",
+               6: "block_close", 7: "block_destroy", 8: "note_block_play", 9: "prime_fuse"}
 SOUNDS = {1: "minecraft:block.lever.click", 2: "minecraft:block.stone_button.click_on",
           3: "minecraft:block.wooden_button.click_on", 4: "minecraft:block.piston.extend",
           5: "minecraft:block.piston.contract", 6: "minecraft:block.composter.fill",
           7: "minecraft:block.composter.fill_success", 8: "minecraft:block.composter.empty",
           9: "minecraft:block.composter.ready", 10: "minecraft:block.copper_bulb.turn_on",
-          11: "minecraft:block.copper_bulb.turn_off"}
+          11: "minecraft:block.copper_bulb.turn_off", 12: "minecraft:block.sculk_sensor.clicking",
+          13: "minecraft:block.sculk_sensor.clicking_stop"}
 FURNACES = ("furnace", "blast_furnace", "smoker")
 DIR_NAMES = ("down", "up", "north", "south", "west", "east")
 
@@ -98,7 +101,7 @@ def _declare(lib):
     lib.vrs_tick_hopper_minecarts.argtypes = [i32p, ctypes.POINTER(d), ctypes.POINTER(ctypes.c_uint8), i]
     for name in ("vrs_drain_changes", "vrs_drain_effects", "vrs_drain_actions", "vrs_drain_hopper_changes",
                  "vrs_drain_hopper_counted",
-                 "vrs_export_ticks", "vrs_export_comparators"):
+                 "vrs_export_ticks", "vrs_export_comparators", "vrs_export_sculk"):
         getattr(lib, name).argtypes = [i32p, i]
     lib.vrs_tick_hoppers.argtypes = [i32p, i]
     lib.vrs_block_changed.argtypes = [i, i, i, i, i, i, i]
@@ -259,6 +262,7 @@ class NativeRedstoneEngine(RedstoneEngine):
         self.visual_updates: list = []
         self.pending_effects: list = []
         self.block_actions: list = []
+        self._game_events: list = []            # (pos, event, affected state or None), for world/vibrations.py
         self._item_keys: dict = {}
         self._item_proto: list = [None]
         self._buf = (ctypes.c_int32 * (6 * 4096))()
@@ -620,6 +624,16 @@ class NativeRedstoneEngine(RedstoneEngine):
         self.lib.vrs_lightning_strike(int(x), int(y), int(z))
         self._finish_step()
 
+    def on_sculk_activate(self, x: int, y: int, z: int, power: int, frequency: int) -> bool:
+        """SculkSensorBlock.activate: a vibration arrived. False when the sensor was not inactive."""
+        done = self.lib.vrs_sculk_activate(int(x), int(y), int(z), int(power), int(frequency))
+        self._finish_step()
+        return bool(done)
+
+    def signal_at(self, x: int, y: int, z: int, direction: str) -> int:
+        """Level.getSignal(pos, direction)"""
+        return self.lib.vrs_signal(int(x), int(y), int(z), DIR_NAMES.index(direction))
+
     def on_entity_move(self, x: int, y: int, z: int):
         self.lib.vrs_entity_inside(int(x), int(y), int(z))
         if self.lib.vrs_pending_changes():
@@ -639,6 +653,7 @@ class NativeRedstoneEngine(RedstoneEngine):
 
     def _finish_step(self):
         lib = self.lib
+        events = self._game_events
         for kind, x, y, z, a, b in self._drain(lib.vrs_drain_effects, 6):
             pos = (x, y, z)
             if kind == FX_DROP:
@@ -653,6 +668,8 @@ class NativeRedstoneEngine(RedstoneEngine):
                 manager = getattr(self.server, "entity_manager", None)
                 if manager is not None:
                     manager.create_tnt(x + 0.5, y, z + 0.5)
+            elif kind == FX_GAME_EVENT:
+                events.append((pos, GAME_EVENTS[a], b if b >= 0 else None))
             elif kind == FX_CRAFT:
                 self.pending_effects.append(("craft", {"pos": pos}))
             elif kind == FX_DISPENSE:
@@ -668,6 +685,10 @@ class NativeRedstoneEngine(RedstoneEngine):
         changes = self._drain(lib.vrs_drain_changes, 4)
         if changes:
             self._apply_changes(changes)
+        if events:
+            from .. import vibrations
+            self._game_events = []
+            vibrations.post_block_events(self.server, events)
 
     def _apply_changes(self, changes):
         storage = getattr(self.server, "world_storage", None)
@@ -721,6 +742,7 @@ class NativeRedstoneEngine(RedstoneEngine):
             self.lib.vrs_container_changed(x, y, z)
             return
         self.pending_effects.append(("sound", {"pos": (x, y, z), "sound": "minecraft:block.dispenser.fail"}))
+        self._game_events.append(((x, y, z), "block_activate", None))
 
     # ------------------------------------------------------------ persistence
 
@@ -738,9 +760,10 @@ class NativeRedstoneEngine(RedstoneEngine):
                 name = index_names[block] = self._index_name(block)
             ticks.append([[x, y, z], name, delay, priority])
         comparators = [[[x, y, z], v] for x, y, z, v in self._drain_export(self.lib.vrs_export_comparators, 4)]
+        sculk = [[[x, y, z], v] for x, y, z, v in self._drain_export(self.lib.vrs_export_sculk, 4)]
         try:
             with open(path + ".tmp", "w", encoding="utf-8") as f:
-                json.dump({"ticks": ticks, "comparators": comparators}, f)
+                json.dump({"ticks": ticks, "comparators": comparators, "sculk": sculk}, f)
             os.replace(path + ".tmp", path)
         except OSError as e:
             logger.warning(f"Could not save scheduled redstone ticks: {e}")
@@ -774,6 +797,8 @@ class NativeRedstoneEngine(RedstoneEngine):
                                            int(priority))
         for pos, value in data.get("comparators", []):
             self.lib.vrs_set_comparator(int(pos[0]), int(pos[1]), int(pos[2]), int(value))
+        for pos, value in data.get("sculk", []):
+            self.lib.vrs_set_sculk_frequency(int(pos[0]), int(pos[1]), int(pos[2]), int(value))
 
     def comparator_outputs(self) -> dict:
         return {(x, y, z): v for x, y, z, v in self._drain_export(self.lib.vrs_export_comparators, 4)}

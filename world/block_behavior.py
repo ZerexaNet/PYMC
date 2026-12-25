@@ -1123,7 +1123,9 @@ class ChestBehavior(BlockBehavior):
         await send_container_content(conn, window_id, all_slots)
 
         for pos in getattr(container, "positions", ((x, y, z),)):
+            before = len(container_manager.get_container(*pos).viewers)
             container_manager.add_viewer(*pos, conn.entity_id)
+            _opener_event(server, conn, pos, before, len(container_manager.get_container(*pos).viewers))
         return True
 
     @staticmethod
@@ -1480,6 +1482,7 @@ class EnderChestBehavior(BlockBehavior):
         conn._open_window_id = window_id
         conn._open_container_pos = (x, y, z)
         conn._open_container_type = 'ender_chest'
+        _ender_chest_event(server, conn, (x, y, z), True)
 
         await send_open_container(conn, window_id, "minecraft:generic_9x3", {"translate": "container.enderchest"})
 
@@ -1579,6 +1582,11 @@ async def _play_toggle_sound(server, pos, prefix: str, opened: bool) -> None:
                                 1.0, _random.random() * 0.1 + 0.9, 4)
 
 
+def _toggle_event(server, conn, pos, opened: bool) -> None:
+    from world.vibrations import post_at_block
+    post_at_block(server, "block_open" if opened else "block_close", pos, conn)
+
+
 class DoorBehavior(BlockBehavior):
     """Toggle door open/closed state."""
 
@@ -1629,6 +1637,7 @@ class DoorBehavior(BlockBehavior):
                         set_world_block(server, x, other_y, z, other_new_state)
                         await _broadcast_block_change(server, x, other_y, z, other_new_state)
             await _play_toggle_sound(server, (x, y, z), sound, not is_open)
+            _toggle_event(server, conn, (x, y, z), not is_open)
 
         return True
 
@@ -1666,6 +1675,7 @@ class TrapdoorBehavior(BlockBehavior):
             set_world_block(server, x, y, z, new_state)
             await _broadcast_block_change(server, x, y, z, new_state)
             await _play_toggle_sound(server, (x, y, z), sound, not is_open)
+            _toggle_event(server, conn, (x, y, z), not is_open)
 
         return True
 
@@ -1707,6 +1717,7 @@ class FenceGateBehavior(BlockBehavior):
             set_world_block(server, x, y, z, new_state)
             await _broadcast_block_change(server, x, y, z, new_state)
             await _play_toggle_sound(server, (x, y, z), _block_set_sound(block_name, "fence_gate"), not is_open)
+            _toggle_event(server, conn, (x, y, z), not is_open)
 
         return True
 
@@ -1871,6 +1882,8 @@ class TNTBehavior(BlockBehavior):
         set_world_block(server, x, y, z, AIR)
         await _broadcast_block_change(server, x, y, z, AIR)
         server.entity_manager.create_tnt(x + 0.5, y, z + 0.5)
+        from world.vibrations import post_at_block
+        post_at_block(server, "prime_fuse", (x, y, z))
 
     @staticmethod
     def is_interactive() -> bool:
@@ -2027,6 +2040,30 @@ def _container_sound_pitch() -> float:
     return _random.random() * 0.1 + 0.9          # level.random.nextFloat() * 0.1F + 0.9F
 
 
+def _opener_event(server, conn, pos, before: int, after: int) -> None:
+    """container_open for the first viewer and container_close for the last one
+    (ContainerOpenersCounter of chests and barrels, ShulkerBoxBlockEntity)."""
+    from world.chunk_io import STATE_ID_TO_BLOCK
+    from world.editing import get_world_block
+    if (before == 0) == (after == 0) or getattr(server, "world_storage", None) is None:
+        return
+    name = STATE_ID_TO_BLOCK.get(get_world_block(server, *pos) or 0, ("", {}))[0]
+    if name in ("minecraft:chest", "minecraft:trapped_chest", "minecraft:barrel") or name.endswith("shulker_box"):
+        from world.vibrations import post_at_block
+        post_at_block(server, "container_open" if after else "container_close", pos, conn)
+
+
+def _ender_chest_event(server, conn, pos, opened: bool) -> None:
+    """EnderChestBlockEntity's ContainerOpenersCounter: only the first / last player at this chest."""
+    getter = getattr(server, "get_online_players", None)
+    others = any(p is not conn and getattr(p, "_open_container_type", None) == "ender_chest"
+                 and getattr(p, "_open_window_id", None) is not None
+                 and getattr(p, "_open_container_pos", None) == pos for p in (getter() if getter else ()))
+    if not others:
+        from world.vibrations import post_at_block
+        post_at_block(server, "container_open" if opened else "container_close", pos, conn)
+
+
 class ContainerMenuBehavior(BlockBehavior):
     """BaseContainerBlockEntity.createMenu: the block's slots and the player's 36, in vanilla order."""
 
@@ -2058,6 +2095,7 @@ class ContainerMenuBehavior(BlockBehavior):
         container_manager.add_viewer(x, y, z, conn.entity_id)
         if len(container.viewers) != before:
             await self.viewers_changed(server, x, y, z, before, len(container.viewers))
+            _opener_event(server, conn, (x, y, z), before, len(container.viewers))
         return True
 
     async def viewers_changed(self, server, x: int, y: int, z: int, before: int, after: int) -> None:
@@ -2126,6 +2164,8 @@ class ShulkerBoxBehavior(ContainerMenuBehavior):
 async def close_block_menu(conn, server) -> None:
     """The player stops viewing the block container they have open (menu closed or player left)."""
     pos = getattr(conn, '_open_container_pos', None)
+    if pos is not None and server is not None and getattr(conn, '_open_container_type', None) == 'ender_chest':
+        _ender_chest_event(server, conn, tuple(pos), False)
     if pos is None or getattr(conn, '_open_container_type', 'block') != 'block':
         return
     view = container_view(*pos)
@@ -2143,6 +2183,7 @@ async def close_block_menu(conn, server) -> None:
         behavior = BLOCK_BEHAVIORS.get(name)
         if isinstance(behavior, ContainerMenuBehavior):
             await behavior.viewers_changed(server, *part, before, len(container.viewers))
+        _opener_event(server, conn, part, before, len(container.viewers))
 
 
 BLOCK_BEHAVIORS: dict[str, BlockBehavior] = {

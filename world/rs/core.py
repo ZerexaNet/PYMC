@@ -175,7 +175,9 @@ class Level:
         self.moving_pistons: dict = {}          # pos -> MovingPiston
         self.comparator_output: dict = {}       # pos -> int
         # RedstoneTorchBlock.RECENT_TOGGLES is a WeakHashMap keyed by level: burnout history is per world
+        self.game_events: list = []             # (pos, event, affected state or None), for world/vibrations.py
         self.torch_toggles: dict = {}           # pos -> [game times]
+        self.sculk_frequency: dict = {}         # pos -> SculkSensorBlockEntity.lastVibrationFrequency
         self.blocks = None                      # set by the engine: name -> behaviour
         self._bud_recheck = False
         # CollectingNeighborUpdater: updates in one chain, counted against max-chained-neighbor-updates
@@ -283,7 +285,14 @@ class Level:
             return False
         if drop:
             self.drop_resources(state, pos)
-        return self.set_block(pos, AIR, UPDATE_ALL, recursion)
+        changed = self.set_block(pos, AIR, UPDATE_ALL, recursion)
+        if changed:
+            self.game_event(pos, "block_destroy", state)
+        return changed
+
+    def game_event(self, pos, event: str, state: int | None = None):
+        """Level.gameEvent; state is GameEvent.Context.affectedState."""
+        self.game_events.append((pos, event, state))
 
     def drop_resources(self, state: int, pos):
         self.note_block_lost(pos, state)

@@ -35,7 +35,7 @@ static std::recursive_mutex M;
 
 static Pos P(int x, int y, int z) { return Pos{x, y, z}; }
 
-VRS_API int vrs_version() { return 12; }
+VRS_API int vrs_version() { return 13; }
 
 // Light: opacity/emission tables by state id (set once), then one call per chunk.
 VRS_API void vrs_light_set_tables(const uint8_t* opacity, const uint8_t* emission, int n) {
@@ -147,7 +147,7 @@ VRS_API void vrs_reset() {
     L.tick_keys.clear(); L.running.clear(); L.sub_tick = 0;
     L.events.clear(); L.event_keys.clear();
     L.moving.clear(); L.moving_order.clear();
-    L.comparator_output.clear(); L.torch_toggles.clear();
+    L.comparator_output.clear(); L.torch_toggles.clear(); L.sculk_frequency.clear();
     L.game_time = 0; L.depth = 0; L.should_signal = true;
     L.chain_depth = 0; L.chain_count = 0; L.chain_skipped = 0; L.move_windows.clear();
     H->entities.clear(); H->changed.clear();
@@ -280,6 +280,38 @@ VRS_API int vrs_lightning_strike(int x, int y, int z) {
         int st = G->raw(pos);
         if (st >= 0) G->beh(st).lightning_strike(*G, st, pos);
     });
+}
+
+// SculkSensorBlock.activate: 1 when the sensor was inactive and is now active
+VRS_API int vrs_sculk_activate(int x, int y, int z, int power, int frequency) {
+    LOCK;
+    int done = 0;
+    guarded([&] {
+        Pos pos = P(x, y, z);
+        int st = G->raw(pos);
+        if (st >= 0 && G->beh(st).sculk_activate(*G, st, pos, power, frequency)) done = 1;
+    });
+    return done;
+}
+
+// Level.getSignal(pos, direction)
+VRS_API int vrs_signal(int x, int y, int z, int dir) {
+    LOCK;
+    int signal = 0;
+    guarded([&] { signal = G->get_signal(P(x, y, z), (Dir)dir); });
+    return signal;
+}
+
+VRS_API void vrs_set_sculk_frequency(int x, int y, int z, int value) { LOCK; G->sculk_frequency[P(x, y, z)] = value; }
+VRS_API int vrs_export_sculk(int32_t* out, int cap) {
+    LOCK;
+    int n = 0;
+    for (const auto& e : G->sculk_frequency) {
+        if (n >= cap) break;
+        out[n * 4] = e.first.x; out[n * 4 + 1] = e.first.y; out[n * 4 + 2] = e.first.z; out[n * 4 + 3] = e.second;
+        n++;
+    }
+    return n;
 }
 
 VRS_API int vrs_entity_inside(int x, int y, int z) {

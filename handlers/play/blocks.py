@@ -328,6 +328,8 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
     if not changed_chunks:
         await _acknowledge_block_change(conn, sequence)
         return
+    from world.vibrations import post_at_block
+    post_at_block(server, "block_destroy", (x, y, z), conn, current)
     await _broadcast_block_change(server, x, y, z, AIR)
     await _acknowledge_block_change(conn, sequence)
     await _broadcast_block_break_effect(server, conn, x, y, z, current)
@@ -759,6 +761,8 @@ async def _use_item_on(conn: Connection, server, hand: int,
     if not changed_chunks:
         await _reject()
         return
+    from world.vibrations import post_at_block
+    post_at_block(server, "block_place", (place_x, place_y, place_z), conn, block_state)
     if server.redstone_engine:
         for ux, uy, uz, new_state in server.redstone_engine.get_visual_updates():
             await _broadcast_block_change(server, ux, uy, uz, new_state)

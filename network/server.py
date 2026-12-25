@@ -1199,6 +1199,10 @@ class MinecraftServer:
         from world.daylight_detector import tick as tick_daylight_detectors
         await tick_daylight_detectors(self, tick_count)
 
+        # Sculk sensors: travelling vibrations (VibrationSystem.Ticker, every game tick)
+        from world.vibrations import tick as tick_vibrations
+        await tick_vibrations(self)
+
         # 雷暴落雷 (每 5 秒一次判定)
         if tick_count % 100 == 0:
             await self._tick_lightning(tick_count)

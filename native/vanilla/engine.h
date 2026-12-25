@@ -63,10 +63,15 @@ struct PosHash {
 enum Flags { UPDATE_NEIGHBORS = 1, UPDATE_CLIENTS = 2, UPDATE_INVISIBLE = 4, UPDATE_KNOWN_SHAPE = 16,
              UPDATE_SUPPRESS_DROPS = 32, UPDATE_MOVE_BY_PISTON = 64, UPDATE_ALL = 3 };
 enum Priority { EXTREMELY_HIGH = -3, VERY_HIGH = -2, HIGH = -1, NORMAL = 0 };
-enum EffectKind { FX_DROP = 1, FX_SOUND = 2, FX_NOTE = 3, FX_DISPENSE = 4, FX_PRIME_TNT = 5, FX_BURNOUT = 6, FX_CRAFT = 7 };
+enum EffectKind { FX_DROP = 1, FX_SOUND = 2, FX_NOTE = 3, FX_DISPENSE = 4, FX_PRIME_TNT = 5, FX_BURNOUT = 6, FX_CRAFT = 7,
+                  FX_GAME_EVENT = 8 };
+// game events (GameEvent.*) for world/vibrations.py; names in world/rs/native.py GAME_EVENTS
+enum GameEventId { EV_BLOCK_ACTIVATE = 1, EV_BLOCK_DEACTIVATE = 2, EV_BLOCK_ATTACH = 3, EV_BLOCK_DETACH = 4, EV_BLOCK_OPEN = 5,
+                   EV_BLOCK_CLOSE = 6, EV_BLOCK_DESTROY = 7, EV_NOTE_BLOCK_PLAY = 8, EV_PRIME_FUSE = 9 };
 enum Sound { SND_LEVER = 1, SND_STONE_BUTTON = 2, SND_WOOD_BUTTON = 3, SND_PISTON_OUT = 4, SND_PISTON_IN = 5,
              SND_COMPOSTER_FILL = 6, SND_COMPOSTER_FILL_SUCCESS = 7, SND_COMPOSTER_EMPTY = 8, SND_COMPOSTER_READY = 9,
-             SND_COPPER_BULB_ON = 10, SND_COPPER_BULB_OFF = 11 };
+             SND_COPPER_BULB_ON = 10, SND_COPPER_BULB_OFF = 11, SND_SCULK_CLICKING = 12,
+             SND_SCULK_CLICKING_STOP = 13 };
 
 // Java BlockPos.hashCode and HashSet/HashMap iteration order
 inline int32_t blockpos_hash(const Pos& p) {
@@ -123,6 +128,7 @@ struct Behavior {
     virtual void on_placed_by_player(Level&, int, Pos) {}
     virtual void entity_inside(Level&, int, Pos) {}
     virtual void lightning_strike(Level&, int, Pos) {}
+    virtual bool sculk_activate(Level&, int, Pos, int, int) { return false; }  // power, frequency
 };
 
 struct MovingPiston {
@@ -261,6 +267,7 @@ public:
     std::vector<Pos> moving_order;
     std::unordered_map<Pos, int, PosHash> comparator_output;
     std::unordered_map<Pos, std::deque<int64_t>, PosHash> torch_toggles;
+    std::unordered_map<Pos, int, PosHash> sculk_frequency;  // SculkSensorBlockEntity.lastVibrationFrequency
 
     // block indices used by the engine
     int B_AIR = 0, B_WIRE, B_REPEATER, B_COMPARATOR, B_OBSERVER, B_REDSTONE_BLOCK, B_HOPPER, B_MOVING_PISTON,
@@ -377,7 +384,9 @@ public:
         int state = get(pos);
         if (state == 0) return false;
         if (drop) drop_resources(state, pos);
-        return set_block(pos, 0, UPDATE_ALL, recursion);
+        bool changed = set_block(pos, 0, UPDATE_ALL, recursion);
+        if (changed) game_event(pos, EV_BLOCK_DESTROY, state);
+        return changed;
     }
     void drop_resources(int state, Pos pos) {
         note_block_lost(pos, state);
@@ -391,6 +400,8 @@ public:
         }
     }
     void effect(int kind, Pos p, int a = 0, int b = 0) { effects.push_back({kind, p.x, p.y, p.z, a, b}); }
+    // Level.gameEvent; state is GameEvent.Context.affectedState (-1: none)
+    void game_event(Pos p, int event, int state = -1) { effect(FX_GAME_EVENT, p, event, state); }
 
     // ---- updates
     void neighbor_changed_raw(Pos pos, int source, Pos from, bool moved = false) {

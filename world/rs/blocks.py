@@ -762,6 +762,7 @@ class Lever(FaceAttached):
         self.update_neighbours(level, state, pos)
         level.effects.append(("sound", {"pos": pos, "sound": "minecraft:block.lever.click",
                                         "pitch": 0.6 if prop(state, "powered") == "true" else 0.5}))
+        level.game_event(pos, "block_activate" if prop(state, "powered") == "true" else "block_deactivate")
         return True
 
 
@@ -779,6 +780,7 @@ class Button(FaceAttached):
         level.schedule_tick(pos, self.name, self.ticks)
         level.effects.append(("sound", {"pos": pos, "sound": "minecraft:block.stone_button.click_on"
                                         if "stone" in self.name else "minecraft:block.wooden_button.click_on"}))
+        level.game_event(pos, "block_activate")
         return True
 
     def tick(self, level, state, pos):
@@ -786,6 +788,7 @@ class Button(FaceAttached):
             state = with_props(state, powered="false")
             level.set_block(pos, state, UPDATE_ALL)
             self.update_neighbours(level, state, pos)
+            level.game_event(pos, "block_deactivate")
 
 
 class PressurePlate(Block):
@@ -841,6 +844,8 @@ class PressurePlate(Block):
             level.set_block(pos, state, UPDATE_CLIENTS)
             level.update_neighbors_at(pos, self.name)
             level.update_neighbors_at(rel(pos, "down"), self.name)
+        if (signal > 0) != (current > 0):
+            level.game_event(pos, "block_activate" if signal > 0 else "block_deactivate")
         if signal > 0:
             level.schedule_tick(pos, self.name, 10 if self.kind in ("light", "heavy") else 20)
 
@@ -955,6 +960,76 @@ class LightningRod(Block):
             level.set_block(pos, with_props(state, powered="false"), UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE)
 
 
+class SculkSensor(Block):
+    """SculkSensorBlock / CalibratedSculkSensorBlock. world/vibrations.py decides when a vibration
+    arrives and calls activate; active (30 ticks, calibrated 10) -> cooldown (10) -> inactive.
+    Comparators read the frequency of the last vibration while active."""
+
+    COOLDOWN_TICKS = 10
+
+    def __init__(self, name: str, active_ticks: int, calibrated: bool):
+        self.name = name
+        self.active_ticks = active_ticks
+        self.calibrated = calibrated
+
+    def _sound(self, level, state, pos, sound: str):
+        if prop(state, "waterlogged") != "true":
+            level.effects.append(("sound", {"pos": pos, "sound": "minecraft:block.sculk_sensor." + sound,
+                                            "pitch": random.random() * 0.2 + 0.8}))
+
+    def update_neighbours(self, level, pos):
+        level.update_neighbors_at(pos, self.name)
+        level.update_neighbors_at(rel(pos, "down"), self.name)
+
+    def activate(self, level, state, pos, power: int, frequency: int) -> bool:
+        if prop(state, "sculk_sensor_phase") != "inactive":
+            return False
+        level.sculk_frequency[pos] = frequency
+        level.set_block(pos, with_props(state, sculk_sensor_phase="active", power=str(power)), UPDATE_ALL)
+        level.schedule_tick(pos, self.name, self.active_ticks)
+        self.update_neighbours(level, pos)
+        self._sound(level, state, pos, "clicking")
+        return True
+
+    def tick(self, level, state, pos):
+        phase = prop(state, "sculk_sensor_phase")
+        if phase == "active":
+            level.set_block(pos, with_props(state, sculk_sensor_phase="cooldown", power="0"), UPDATE_ALL)
+            level.schedule_tick(pos, self.name, self.COOLDOWN_TICKS)
+            self.update_neighbours(level, pos)
+        elif phase == "cooldown":
+            level.set_block(pos, with_props(state, sculk_sensor_phase="inactive"), UPDATE_ALL)
+            self._sound(level, state, pos, "clicking_stop")
+
+    def on_place(self, level, state, pos, old, moved):
+        if name_of(old) != self.name and int(prop(state, "power", 0)) > 0 \
+                and not level.has_scheduled_tick(pos, self.name):
+            level.set_block(pos, with_props(state, power="0"), UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE)
+
+    def on_remove(self, level, state, pos, new, moved):
+        if name_of(new) != self.name:
+            level.sculk_frequency.pop(pos, None)
+            if prop(state, "sculk_sensor_phase") == "active":
+                self.update_neighbours(level, pos)
+
+    def get_signal(self, level, state, pos, direction) -> int:
+        if self.calibrated and prop(state, "facing") == direction:
+            return 0
+        return int(prop(state, "power", 0))
+
+    def get_direct_signal(self, level, state, pos, direction) -> int:
+        return self.get_signal(level, state, pos, direction) if direction == "up" else 0
+
+    def is_signal_source(self, state) -> bool:
+        return True
+
+    def has_analog_output(self, state) -> bool:
+        return True
+
+    def analog_output(self, level, state, pos) -> int:
+        return level.sculk_frequency.get(pos, 0) if prop(state, "sculk_sensor_phase") == "active" else 0
+
+
 class DaylightDetector(Block):
     """DaylightDetectorBlock.getSignal: the power property, on every side. The power itself
     is set by world/daylight_detector.py (sky light and the sun, every 20 ticks)."""
@@ -1010,6 +1085,7 @@ class Tnt(Block):
         manager = getattr(level.server, "entity_manager", None)
         if manager is not None:
             manager.create_tnt(pos[0] + 0.5, pos[1], pos[2] + 0.5)
+        level.game_event(pos, "prime_fuse")
         level.remove_block(pos)
 
     def on_place(self, level, state, pos, old, moved):
@@ -1062,6 +1138,7 @@ class NoteBlock(Block):
     def play(self, level, state, pos):
         if level.get(rel(pos, "up")) == AIR:
             level.block_event(pos, self.name, 0, 0)
+            level.game_event(pos, "note_block_play")
 
     def use(self, level, state, pos, player) -> bool:
         state = with_props(state, note=str((int(prop(state, "note", 0)) + 1) % 25))
@@ -1093,6 +1170,8 @@ class Door(Block):
         other = rel(pos, "up" if prop(state, "half") == "lower" else "down")
         powered = level.has_neighbor_signal(pos) or level.has_neighbor_signal(other)
         if source != self.name and powered != (prop(state, "powered") == "true"):
+            if powered != (prop(state, "open") == "true"):
+                level.game_event(pos, "block_open" if powered else "block_close")
             level.set_block(pos, with_props(state, powered=str(powered).lower(), open=str(powered).lower()),
                             UPDATE_CLIENTS)
 
@@ -1142,6 +1221,7 @@ class Trapdoor(Block):
             changes = {"powered": str(powered).lower()}
             if (prop(state, "open") == "true") != powered:
                 changes["open"] = str(powered).lower()
+                level.game_event(pos, "block_open" if powered else "block_close")
             level.set_block(pos, with_props(state, **changes), UPDATE_CLIENTS)
 
 
@@ -1160,6 +1240,8 @@ class FenceGate(Block):
     def neighbor_changed(self, level, state, pos, source, from_pos, moved):
         powered = level.has_neighbor_signal(pos)
         if (prop(state, "powered") == "true") != powered:
+            if (prop(state, "open") == "true") != powered:
+                level.game_event(pos, "block_open" if powered else "block_close")
             level.set_block(pos, with_props(state, powered=str(powered).lower(), open=str(powered).lower()),
                             UPDATE_CLIENTS)
 
@@ -1792,6 +1874,17 @@ class TripwireHook(Block):
         level.update_neighbors_at(pos, TripwireHook.name)
         level.update_neighbors_at(rel(pos, OPP[direction]), TripwireHook.name)
 
+    @staticmethod
+    def emit_state(level, pos, attached, powered, was_attached, was_powered):
+        if powered and not was_powered:
+            level.game_event(pos, "block_activate")
+        elif not powered and was_powered:
+            level.game_event(pos, "block_deactivate")
+        elif attached and not was_attached:
+            level.game_event(pos, "block_attach")
+        elif not attached and was_attached:
+            level.game_event(pos, "block_detach")
+
     def calculate_state(self, level, pos, hook_state, attaching, notify, search_range, wire_state):
         """TripWireHookBlock.calculateState."""
         direction = prop(hook_state, "facing")
@@ -1831,6 +1924,8 @@ class TripwireHook(Block):
             back = OPP[direction]
             level.set_block(other_pos, with_props(new_hook, facing=back), UPDATE_ALL)
             self.notify_neighbors(level, other_pos, back)
+            self.emit_state(level, other_pos, attached, powered, was_attached, was_powered)
+        self.emit_state(level, pos, attached, powered, was_attached, was_powered)
         if not attaching:
             level.set_block(pos, with_props(new_hook, facing=direction), UPDATE_ALL)
             if notify:
@@ -2235,6 +2330,8 @@ def build_registry() -> dict:
               TripwireHook(), Tripwire(),
               PistonBase("minecraft:piston", False), PistonBase("minecraft:sticky_piston", True),
               PistonHead(), MovingPistonBlock(), Cactus(), SugarCane(), Bamboo(), BambooSapling(), Vine(),
+              SculkSensor("minecraft:sculk_sensor", 30, False),
+              SculkSensor("minecraft:calibrated_sculk_sensor", 10, True),
               DaylightDetector(), LightningRod(), *(CopperBulb(name) for name in COPPER_BULBS)):
         add(b)
     for head, (body, _) in GROWING_PLANTS.items():

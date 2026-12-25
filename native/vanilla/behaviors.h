@@ -491,6 +491,7 @@ struct Lever : FaceAttached {
         L.set_block(pos, st, UPDATE_ALL);
         update_neighbours(L, st, pos);
         L.effect(FX_SOUND, pos, SND_LEVER, prop_true(L, st, "powered") ? 60 : 50);
+        L.game_event(pos, prop_true(L, st, "powered") ? EV_BLOCK_ACTIVATE : EV_BLOCK_DEACTIVATE);
         return true;
     }
 };
@@ -506,6 +507,7 @@ struct Button : FaceAttached {
         update_neighbours(L, st, pos);
         L.schedule_tick(pos, self, ticks);
         L.effect(FX_SOUND, pos, stone ? SND_STONE_BUTTON : SND_WOOD_BUTTON, 100);
+        L.game_event(pos, EV_BLOCK_ACTIVATE);
         return true;
     }
     void tick(Level& L, int st, Pos pos) override {
@@ -513,6 +515,7 @@ struct Button : FaceAttached {
             st = L.table.with(st, "powered", false);
             L.set_block(pos, st, UPDATE_ALL);
             update_neighbours(L, st, pos);
+            L.game_event(pos, EV_BLOCK_DEACTIVATE);
         }
     }
 };
@@ -550,6 +553,7 @@ struct PressurePlate : Behavior {
             L.update_neighbors_at(pos, self);
             L.update_neighbors_at(pos.rel(DOWN), self);
         }
+        if ((sig > 0) != (current > 0)) L.game_event(pos, sig > 0 ? EV_BLOCK_ACTIVATE : EV_BLOCK_DEACTIVATE);
         if (sig > 0) L.schedule_tick(pos, self, kind >= 2 ? 10 : 20);
     }
     void entity_inside(Level& L, int st, Pos pos) override { if (signal_of(L, st) == 0) check_pressed(L, pos, st, 0); }
@@ -620,6 +624,63 @@ struct LightningRod : Behavior {
     }
 };
 
+// SculkSensorBlock / CalibratedSculkSensorBlock (world/rs/blocks.py SculkSensor)
+struct SculkSensor : Behavior {
+    int self, active_ticks;
+    bool calibrated;
+    SculkSensor(int s, int ticks, bool c) : self(s), active_ticks(ticks), calibrated(c) {}
+    static int pitch() {
+        static std::mt19937 r{std::random_device{}()};
+        return 80 + (int)(r() % 21);
+    }
+    static bool phase(Level& L, int st, const char* p) { return L.table.is(st, "sculk_sensor_phase", p); }
+    void sound(Level& L, int st, Pos pos, int snd) {
+        if (!prop_true(L, st, "waterlogged")) L.effect(FX_SOUND, pos, snd, pitch());
+    }
+    void update_neighbours(Level& L, Pos pos) {
+        L.update_neighbors_at(pos, self);
+        L.update_neighbors_at(pos.rel(DOWN), self);
+    }
+    bool sculk_activate(Level& L, int st, Pos pos, int power, int frequency) override {
+        if (!phase(L, st, "inactive")) return false;
+        L.sculk_frequency[pos] = frequency;
+        L.set_block(pos, L.table.with(L.table.with(st, "sculk_sensor_phase", "active"), "power", power), UPDATE_ALL);
+        L.schedule_tick(pos, self, active_ticks);
+        update_neighbours(L, pos);
+        sound(L, st, pos, SND_SCULK_CLICKING);
+        return true;
+    }
+    void tick(Level& L, int st, Pos pos) override {
+        if (phase(L, st, "active")) {
+            L.set_block(pos, L.table.with(L.table.with(st, "sculk_sensor_phase", "cooldown"), "power", 0), UPDATE_ALL);
+            L.schedule_tick(pos, self, 10);
+            update_neighbours(L, pos);
+        } else if (phase(L, st, "cooldown")) {
+            L.set_block(pos, L.table.with(st, "sculk_sensor_phase", "inactive"), UPDATE_ALL);
+            sound(L, st, pos, SND_SCULK_CLICKING_STOP);
+        }
+    }
+    void on_place(Level& L, int st, Pos pos, int old, bool) override {
+        if (!L.is_block(old, self) && L.table.prop_int(st, "power") > 0 && !L.has_scheduled_tick(pos, self))
+            L.set_block(pos, L.table.with(st, "power", 0), UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE);
+    }
+    void on_remove(Level& L, int st, Pos pos, int nw, bool) override {
+        if (L.is_block(nw, self)) return;
+        L.sculk_frequency.erase(pos);
+        if (phase(L, st, "active")) update_neighbours(L, pos);
+    }
+    int get_signal(Level& L, int st, Pos, Dir d) override {
+        return calibrated && facing(L, st) == d ? 0 : L.table.prop_int(st, "power");
+    }
+    int get_direct_signal(Level& L, int st, Pos pos, Dir d) override { return d == UP ? get_signal(L, st, pos, d) : 0; }
+    bool is_signal_source(int) override { return true; }
+    bool has_analog_output(int) override { return true; }
+    int analog_output(Level& L, int st, Pos pos) override {
+        auto it = L.sculk_frequency.find(pos);
+        return it != L.sculk_frequency.end() && phase(L, st, "active") ? it->second : 0;
+    }
+};
+
 // DaylightDetectorBlock.getSignal (world/rs/blocks.py DaylightDetector)
 struct DaylightDetector : Behavior {
     int get_signal(Level& L, int st, Pos, Dir) override { return L.table.prop_int(st, "power"); }
@@ -653,7 +714,7 @@ struct RedstoneLamp : Behavior {
 struct Tnt : Behavior {
     int self;
     explicit Tnt(int s) : self(s) {}
-    void prime(Level& L, Pos pos) { L.note_block_lost(pos, L.get(pos)); L.effect(FX_PRIME_TNT, pos); L.remove_block(pos); }
+    void prime(Level& L, Pos pos) { L.note_block_lost(pos, L.get(pos)); L.effect(FX_PRIME_TNT, pos); L.game_event(pos, EV_PRIME_FUSE); L.remove_block(pos); }
     void on_place(Level& L, int, Pos pos, int old, bool) override {
         if (!L.is_block(old, self) && L.has_neighbor_signal(pos)) prime(L, pos);
     }
@@ -687,7 +748,11 @@ struct NoteBlock : Behavior {
         if (d == DOWN) return L.table.with(st, "instrument", instrument(L, pos));
         return st;
     }
-    void play(Level& L, Pos pos) { if (L.get(pos.rel(UP)) == 0) L.block_event(pos, self, 0, 0); }
+    void play(Level& L, Pos pos) {
+        if (L.get(pos.rel(UP)) != 0) return;
+        L.block_event(pos, self, 0, 0);
+        L.game_event(pos, EV_NOTE_BLOCK_PLAY);
+    }
     void neighbor_changed(Level& L, int st, Pos pos, int, Pos, bool) override {
         bool powered = L.has_neighbor_signal(pos);
         if (powered != prop_true(L, st, "powered")) {
@@ -722,8 +787,10 @@ struct Door : Behavior {
     void neighbor_changed(Level& L, int st, Pos pos, int source, Pos, bool) override {
         Pos other = pos.rel(L.table.is(st, "half", "lower") ? UP : DOWN);
         bool powered = L.has_neighbor_signal(pos) || L.has_neighbor_signal(other);
-        if (source != self && powered != prop_true(L, st, "powered"))
+        if (source != self && powered != prop_true(L, st, "powered")) {
+            if (powered != prop_true(L, st, "open")) L.game_event(pos, powered ? EV_BLOCK_OPEN : EV_BLOCK_CLOSE);
             L.set_block(pos, L.table.with(L.table.with(st, "powered", powered), "open", powered), UPDATE_CLIENTS);
+        }
     }
 };
 
@@ -762,7 +829,10 @@ struct Trapdoor : Behavior {
         bool powered = L.has_neighbor_signal(pos);
         if (powered != prop_true(L, st, "powered")) {
             int nw = L.table.with(st, "powered", powered);
-            if (prop_true(L, st, "open") != powered) nw = L.table.with(nw, "open", powered);
+            if (prop_true(L, st, "open") != powered) {
+                nw = L.table.with(nw, "open", powered);
+                L.game_event(pos, powered ? EV_BLOCK_OPEN : EV_BLOCK_CLOSE);
+            }
             L.set_block(pos, nw, UPDATE_CLIENTS);
         }
     }
@@ -884,8 +954,10 @@ struct FenceGate : Behavior {
     }
     void neighbor_changed(Level& L, int st, Pos pos, int, Pos, bool) override {
         bool powered = L.has_neighbor_signal(pos);
-        if (prop_true(L, st, "powered") != powered)
+        if (prop_true(L, st, "powered") != powered) {
+            if (prop_true(L, st, "open") != powered) L.game_event(pos, powered ? EV_BLOCK_OPEN : EV_BLOCK_CLOSE);
             L.set_block(pos, L.table.with(L.table.with(st, "powered", powered), "open", powered), UPDATE_CLIENTS);
+        }
     }
 };
 
@@ -1328,10 +1400,16 @@ struct TripwireHook : Behavior {
     void on_placed_by_player(Level& L, int st, Pos pos) override { calculate_state(L, pos, st, false, false, -1, -1); }
     void notify(Level& L, Pos pos, Dir d) { L.update_neighbors_at(pos, self); L.update_neighbors_at(pos.rel(OPPD[d]), self); }
     static int try_set(Level& L, int st, const char* key, bool v) { return L.table.has_prop(st, key) ? L.table.with(st, key, v) : st; }
+    static void emit_state(Level& L, Pos pos, bool attached, bool powered, bool was_attached, bool was_powered) {
+        if (powered && !was_powered) L.game_event(pos, EV_BLOCK_ACTIVATE);
+        else if (!powered && was_powered) L.game_event(pos, EV_BLOCK_DEACTIVATE);
+        else if (attached && !was_attached) L.game_event(pos, EV_BLOCK_ATTACH);
+        else if (!attached && was_attached) L.game_event(pos, EV_BLOCK_DETACH);
+    }
     void calculate_state(Level& L, Pos pos, int hook, bool attaching, bool notify_neighbors, int search, int wire_state) {
         Dir d = facing(L, hook);
         if (d == NODIR) return;
-        bool was_attached = prop_true(L, hook, "attached");
+        bool was_attached = prop_true(L, hook, "attached"), was_powered = prop_true(L, hook, "powered");
         bool attached = !attaching, powered = false;
         int other = 0;
         int cached[42];
@@ -1362,7 +1440,9 @@ struct TripwireHook : Behavior {
             Pos op = pos.rel(d, other);
             L.set_block(op, L.table.with(nh, "facing", DIR_NAME[OPPD[d]]), UPDATE_ALL);
             notify(L, op, OPPD[d]);
+            emit_state(L, op, attached, powered, was_attached, was_powered);
         }
+        emit_state(L, pos, attached, powered, was_attached, was_powered);
         if (!attaching) {
             L.set_block(pos, L.table.with(nh, "facing", DIR_NAME[d]), UPDATE_ALL);
             if (notify_neighbors) notify(L, pos, d);
@@ -1649,6 +1729,7 @@ struct PistonBase : Behavior {
             if (!move_blocks(L, pos, d, true)) return false;
             L.set_block(pos, L.table.with(st, "extended", true), UPDATE_MOVE_BY_PISTON | UPDATE_ALL);
             L.effect(FX_SOUND, pos, SND_PISTON_OUT, 75);
+            L.game_event(pos, EV_BLOCK_ACTIVATE);
             return true;
         }
         Pos front = pos.rel(d);
@@ -1684,6 +1765,7 @@ struct PistonBase : Behavior {
             L.remove_block(front);
         }
         L.effect(FX_SOUND, pos, SND_PISTON_IN, 60);
+        L.game_event(pos, EV_BLOCK_DEACTIVATE);
         return true;
     }
     bool move_blocks(Level& L, Pos pos, Dir f, bool extending) {
@@ -1723,6 +1805,7 @@ struct PistonBase : Behavior {
             int st = L.get(p);
             L.drop_resources(st, p);
             L.set_block(p, 0, UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE);
+            L.game_event(p, EV_BLOCK_DESTROY, st);
             removed.push_back(st);
         }
         for (int k = (int)to_push.size() - 1; k >= 0; k--) {
@@ -1882,6 +1965,8 @@ inline void build_registry(Level& L) {
     add(idx("bamboo_sapling"), new BambooSapling());
     add(idx("vine"), new Vine(idx("vine")));
     add(idx("daylight_detector"), new DaylightDetector());
+    add(idx("sculk_sensor"), new SculkSensor(idx("sculk_sensor"), 30, false));
+    add(idx("calibrated_sculk_sensor"), new SculkSensor(idx("calibrated_sculk_sensor"), 10, true));
     add(idx("lightning_rod"), new LightningRod(idx("lightning_rod")));
     for (const char* bulb : {"copper_bulb", "exposed_copper_bulb", "weathered_copper_bulb", "oxidized_copper_bulb",
                              "waxed_copper_bulb", "waxed_exposed_copper_bulb", "waxed_weathered_copper_bulb",
