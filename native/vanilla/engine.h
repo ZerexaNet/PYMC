@@ -195,11 +195,12 @@ public:
     // 生电 switches (world/tech_features.py, NATIVE_IDS); defaults are vanilla
     enum { RULE_QUASI_CONNECTIVITY = 0, RULE_ZERO_TICK_PISTONS = 1, RULE_PISTON_DUPLICATION = 2,
            RULE_MAX_CHAINED_UPDATES = 3, RULE_BUD = 4, RULE_RAIL_DUP = 5, RULE_CARPET_DUP = 6,
-           RULE_GRAVITY_DUP = 7, RULE_HOPPER_COUNTER = 8, RULE_COUNT = 9 };
+           RULE_GRAVITY_DUP = 7, RULE_HOPPER_COUNTER = 8, RULE_UPDATE_SUPPRESSION = 9, RULE_COUNT = 10 };
     bool rule_qc = true, rule_zero_tick = true, rule_piston_dup = true, rule_bud = true,
          rule_rail_dup = true, rule_carpet_dup = true, rule_gravity_dup = true;
     bool rule_hopper_counter = false;     // Carpet hopperCounters: not vanilla, off by default
     int64_t rule_max_chained = 1000000;
+    bool rule_update_suppression = true;  // off: no chain limit, a failing update skips only itself
     bool set_rule(int id, int64_t value) {
         switch (id) {
             case RULE_QUASI_CONNECTIVITY: rule_qc = value != 0; return true;
@@ -211,6 +212,7 @@ public:
             case RULE_CARPET_DUP: rule_carpet_dup = value != 0; return true;
             case RULE_GRAVITY_DUP: rule_gravity_dup = value != 0; return true;
             case RULE_HOPPER_COUNTER: rule_hopper_counter = value != 0; return true;
+            case RULE_UPDATE_SUPPRESSION: rule_update_suppression = value != 0; return true;
         }
         return false;
     }
@@ -225,6 +227,7 @@ public:
             case RULE_CARPET_DUP: return rule_carpet_dup;
             case RULE_GRAVITY_DUP: return rule_gravity_dup;
             case RULE_HOPPER_COUNTER: return rule_hopper_counter;
+            case RULE_UPDATE_SUPPRESSION: return rule_update_suppression;
         }
         return -1;
     }
@@ -238,13 +241,53 @@ public:
     int64_t chain_skipped = 0;     // total skipped entries (reported to Python)
     bool chain_enter() {
         if (chain_depth == 0) chain_count = 0;
-        bool skip = rule_max_chained >= 0 && chain_count >= rule_max_chained;
+        bool skip = rule_update_suppression && rule_max_chained >= 0 && chain_count >= rule_max_chained;
         chain_count++;
         if (skip) { chain_skipped++; return false; }
         chain_depth++;
         return true;
     }
     void chain_exit() { chain_depth--; }
+
+    // Exceptions in block updates (vanilla: CollectingNeighborUpdater drops the rest of the chain, the
+    // blocks already set stay). contain() is the edge of one independent piece of work: a scheduled
+    // tick, a block event, a moving piston, an API call; with update-suppression off, every update.
+    int64_t update_errors = 0;     // total (reported to Python)
+    Pos error_pos;
+    std::string error_text;
+    std::unordered_set<Pos, PosHash> test_faults;   // tests only: updates at these positions throw
+    void fault_check(Pos pos) const {
+        if (!test_faults.empty() && test_faults.count(pos)) throw std::runtime_error("injected fault");
+    }
+    void update_failed(Pos pos, const char* text) {
+        update_errors++;
+        error_pos = pos;
+        error_text = text;
+    }
+    template <class F>
+    bool contain(Pos pos, F&& f) {
+        const int saved_depth = depth, saved_chain = chain_depth;
+        const bool saved_bud = bud_rechecking, saved_signal = should_signal;
+        try {
+            f();
+            return true;
+        } catch (const std::exception& e) {
+            update_failed(pos, e.what());
+        } catch (...) {
+            update_failed(pos, "unknown exception");
+        }
+        depth = saved_depth;
+        chain_depth = saved_chain;
+        bud_rechecking = saved_bud;
+        should_signal = saved_signal;
+        return false;
+    }
+    // one neighbour or shape update
+    template <class F>
+    void run_update(Pos pos, F&& f) {
+        if (rule_update_suppression) { fault_check(pos); f(); }
+        else contain(pos, [&] { fault_check(pos); f(); });
+    }
 
     // piston moves in progress while tnt-duplication is off: captured source -> entry
     struct MoveEntry { int state; Pos target; bool has_target, lost; };
@@ -407,9 +450,9 @@ public:
     void neighbor_changed_raw(Pos pos, int source, Pos from, bool moved = false) {
         int state = raw(pos);
         if (state < 0) return;
-        if (depth > MAX_DEPTH) return;
+        if (depth > MAX_DEPTH) { update_failed(pos, "update chain too deep, update skipped"); return; }
         depth++;
-        beh(state).neighbor_changed(*this, state, pos, source, from, moved);
+        run_update(pos, [&] { beh(state).neighbor_changed(*this, state, pos, source, from, moved); });
         depth--;
     }
     void neighbor_changed(Pos pos, int source, Pos from, bool moved = false) {
@@ -430,15 +473,17 @@ public:
         chain_exit();
     }
     void update_neighbour_shapes(int state, Pos pos, int flags, int recursion = 512) {
-        if (depth > MAX_DEPTH) return;
+        if (depth > MAX_DEPTH) { update_failed(pos, "update chain too deep, update skipped"); return; }
         depth++;
         for (Dir d : SHAPE_ORDER) {
             Pos np = pos.rel(d);
             int ns = raw(np);
             if (ns < 0) continue;
             if (!chain_enter()) continue;
-            int nw = beh(ns).update_shape(*this, ns, OPPD[d], state, np, pos);
-            update_or_destroy(ns, nw, np, flags, recursion);
+            run_update(np, [&] {
+                int nw = beh(ns).update_shape(*this, ns, OPPD[d], state, np, pos);
+                update_or_destroy(ns, nw, np, flags, recursion);
+            });
             chain_exit();
         }
         depth--;
@@ -447,8 +492,10 @@ public:
         int state = raw(pos);
         if (state < 0) return;
         if (!chain_enter()) return;
-        int nw = beh(state).update_shape(*this, state, d, neighbor_state, pos, npos);
-        update_or_destroy(state, nw, pos, flags, recursion);
+        run_update(pos, [&] {
+            int nw = beh(state).update_shape(*this, state, d, neighbor_state, pos, npos);
+            update_or_destroy(state, nw, pos, flags, recursion);
+        });
         chain_exit();
     }
     void update_or_destroy(int old, int nw, Pos pos, int flags, int recursion = 512) {
@@ -549,7 +596,7 @@ public:
             running.erase({e.pos, e.block});
             int state = raw(e.pos);
             if (state < 0 || bidx(state) != e.block) continue;
-            beh(state).tick(*this, state, e.pos);
+            contain(e.pos, [&] { beh(state).tick(*this, state, e.pos); });
         }
         running.clear();
     }
@@ -569,8 +616,10 @@ public:
             event_keys.erase(k);
             int state = raw(k.pos);
             if (state < 0 || bidx(state) != k.block) continue;
-            if (beh(state).trigger_event(*this, state, k.pos, k.id, k.param))
-                actions.push_back({k.pos.x, k.pos.y, k.pos.z, table.blocks[k.block].id, k.id, k.param});
+            contain(k.pos, [&] {
+                if (beh(state).trigger_event(*this, state, k.pos, k.id, k.param))
+                    actions.push_back({k.pos.x, k.pos.y, k.pos.z, table.blocks[k.block].id, k.id, k.param});
+            });
         }
     }
 
@@ -588,7 +637,7 @@ public:
     void tick_block_entities() {
         std::vector<Pos> snapshot = moving_order;
         for (const Pos& p : snapshot)
-            if (moving.count(p)) tick_moving_piston(p);
+            if (moving.count(p)) contain(p, [&] { tick_moving_piston(p); });
     }
 
     void tick_all() {

@@ -35,7 +35,7 @@ static std::recursive_mutex M;
 
 static Pos P(int x, int y, int z) { return Pos{x, y, z}; }
 
-VRS_API int vrs_version() { return 13; }
+VRS_API int vrs_version() { return 14; }
 
 // Light: opacity/emission tables by state id (set once), then one call per chunk.
 VRS_API void vrs_light_set_tables(const uint8_t* opacity, const uint8_t* emission, int n) {
@@ -150,15 +150,29 @@ VRS_API void vrs_reset() {
     L.comparator_output.clear(); L.torch_toggles.clear(); L.sculk_frequency.clear();
     L.game_time = 0; L.depth = 0; L.should_signal = true;
     L.chain_depth = 0; L.chain_count = 0; L.chain_skipped = 0; L.move_windows.clear();
+    L.depth = 0; L.update_errors = 0; L.test_faults.clear();
     H->entities.clear(); H->changed.clear();
 }
 
 // 生电 switches (world/tech_features.py NATIVE_IDS): 0 quasi-connectivity, 1 zero-tick-piston,
 // 2 tnt-duplication, 3 max-chained-neighbor-updates, 4 bud-switch, 5 rail-duplication,
-// 6 carpet-duping, 7 gravity-block-duping. Returns 0 for an unknown id.
+// 6 carpet-duping, 7 gravity-block-duping, 8 hopper-counter, 9 update-suppression. Returns 0 for an unknown id.
 VRS_API int vrs_set_rule(int id, int64_t value) { LOCK; return G->set_rule(id, value) ? 1 : 0; }
 VRS_API int64_t vrs_get_rule(int id) { LOCK; return G->get_rule(id); }
 VRS_API int64_t vrs_skipped_updates() { LOCK; return G->chain_skipped; }
+// updates that threw since vrs_reset; the last one's position and message
+VRS_API int64_t vrs_update_errors() { LOCK; return G->update_errors; }
+VRS_API void vrs_last_update_error(int32_t* pos, char* text, int cap) {
+    LOCK;
+    pos[0] = G->error_pos.x; pos[1] = G->error_pos.y; pos[2] = G->error_pos.z;
+    if (cap > 0) snprintf(text, (size_t)cap, "%s", G->error_text.c_str());
+}
+// tests only: every update of the block at (x, y, z) throws
+VRS_API void vrs_test_fault(int x, int y, int z, int on) {
+    LOCK;
+    if (on) G->test_faults.insert(P(x, y, z));
+    else G->test_faults.erase(P(x, y, z));
+}
 
 VRS_API void vrs_set_callbacks(LoadChunkFn load, ContainerSignalFn signal, EntityCountFn entities) {
     LOCK;
@@ -186,14 +200,10 @@ VRS_API void vrs_evict(int keep) { LOCK; G->evict((size_t)keep); }
 VRS_API int vrs_get_block(int x, int y, int z) { LOCK; return G->raw(P(x, y, z)); }
 
 // --------------------------------------------------------------- stepping
-static int guarded(const std::function<void()>& fn) {
-    if (G) { G->chain_depth = 0; G->bud_rechecking = false; }   // every API call starts a new update chain
-    try {
-        fn();
-        return 1;
-    } catch (...) {
-        return 0;
-    }
+static int guarded(const std::function<void()>& fn, Pos pos = Pos{}) {
+    // every API call starts a new update chain
+    G->depth = 0; G->chain_depth = 0; G->bud_rechecking = false; G->should_signal = true;
+    return G->contain(pos, fn) ? 1 : 0;
 }
 
 VRS_API int vrs_tick() {
@@ -255,7 +265,7 @@ VRS_API int vrs_block_changed(int x, int y, int z, int old, int state, int by_pl
             }
             if (state && by_player) b.on_placed_by_player(L, state, pos);
         }
-    });
+    }, P(x, y, z));
 }
 
 // mirror an external write without running any update logic
@@ -264,12 +274,12 @@ VRS_API void vrs_mirror_block(int x, int y, int z, int state) { LOCK; G->mirror(
 VRS_API int vrs_use(int x, int y, int z) {
     LOCK;
     int handled = 0;
-    guarded([&] {
+    bool ok = guarded([&] {
         Pos pos = P(x, y, z);
         int st = G->get(pos);
         handled = G->beh(st).use(*G, st, pos) ? 1 : 0;
-    });
-    return handled;
+    }, P(x, y, z));
+    return ok ? handled : 1;       // the click is over: the held item is not used on top of it
 }
 
 // LightningBolt.powerLightningRod: the bolt struck the block at (x, y, z)

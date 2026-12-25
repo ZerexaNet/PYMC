@@ -39,6 +39,7 @@ class World:
     """Place blocks like a player (side effects included) and step game ticks."""
 
     native = False      # class default; tests/test_native_engine.py runs everything with True
+    allow_errors = False    # block updates that raise are contained by the engine: fail the test instead
 
     def __init__(self, native=None):
         self.storage = MemoryStorage()
@@ -97,6 +98,11 @@ class World:
         old = self.get(x, y, z)
         self.storage.load_generated_chunk(x >> 4, z >> 4)[y + 64][z & 15][x & 15] = state
         self.engine.on_block_change(x, y, z, old, state)
+        self.check_errors()
+
+    def check_errors(self):
+        if self.engine.update_errors and not self.allow_errors:
+            raise AssertionError(f"block update failed: {self.engine._last_error()}")
 
     def poke(self, x, y, z, state):
         """Write a block without any update (a 'budded' setup)."""
@@ -107,10 +113,13 @@ class World:
             self.engine.level._chunks.clear()
 
     def use(self, x, y, z):
-        return self.engine.on_player_interact(x, y, z, None)
+        handled = self.engine.on_player_interact(x, y, z, None)
+        self.check_errors()
+        return handled
 
     def tick(self, n=1):
         from world.block_behavior import tick_brewing_stands
         for _ in range(n):
             self.engine.tick()
+            self.check_errors()
             tick_brewing_stands(self.server)

@@ -93,6 +93,7 @@ DEFAULT_CONFIG = {
     "rail-duplication": True,               # 铁轨复制 (铁轨可被活塞推动)
     "carpet-duping": True,                  # 地毯复制 (地毯可被活塞推动)
     "gravity-block-duping": True,           # 重力方块复制 (沙/砂砾等可被活塞推动)
+    "update-suppression": True,             # 更新抑制 (连锁更新上限 + 链中出错则中断整条链)
     "max-chained-neighbor-updates": 1000000,  # 原版: 连锁更新上限, 超过后跳过剩余更新, <0 = 不限
     # 非原版功能 (默认 false)
     "hopper-counter": False,                # 漏斗计数器 (Carpet): 指向羊毛的漏斗计数并销毁物品, /counter
