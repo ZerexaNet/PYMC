@@ -238,6 +238,17 @@ class MobEntity(Entity):
         self.target_x = None
         self.target_y = None
         self.target_z = None
+        from .attributes import AttributeMap
+        self.attributes_version = 0
+        self.attributes = AttributeMap(mob_type, self._attributes_changed)
+        self.kept_nbt: dict = {}                    # world/entity_nbt.py: saved, but without an effect here
+        self.absorption = 0.0
+        self.invulnerable_ticks = 0
+        self.last_hurt = 0.0
+        self.death_time = 0
+        self.invulnerable = self.silent = self.no_gravity = self.glowing = self.custom_name_visible = False
+        self.sheared, self.color = False, "white"
+        self.undead = mob_type in ("zombie", "skeleton")
         self._rng = random.Random((entity_id << 16) ^ int(x * 31) ^ int(z * 131))
         self.metadata = {
             "mob_type": mob_type,
@@ -246,6 +257,29 @@ class MobEntity(Entity):
             "max_health": self.max_health,
             "aggressive": False,
         }
+
+    def set_health(self, health: float) -> None:
+        """LivingEntity.setHealth"""
+        self.health = max(0.0, min(self.max_health, float(health)))
+        self.metadata["health"] = self.health
+
+    def _attributes_changed(self) -> None:
+        """LivingEntity.onAttributeUpdated, and the values the AI uses."""
+        values = self.attributes
+        self.attributes_version += 1
+        self.max_health = values.value("generic.max_health")
+        self.metadata["max_health"] = self.max_health
+        if self.health > self.max_health:
+            self.set_health(self.max_health)
+        self.absorption = min(self.absorption, values.value("generic.max_absorption"))
+        base = MOB_PROFILES.get(self.mob_type, MOB_PROFILES["pig"])
+        self.profile = dict(base)
+        if "speed" in base:                         # PyMC's own unit: scaled by the attribute
+            name = "generic.movement_speed"
+            self.profile["speed"] = base["speed"] * values.value(name) / values.default(name)
+        for key, name in (("follow_range", "generic.follow_range"), ("attack_damage", "generic.attack_damage")):
+            if key in base and name in values.instances:
+                self.profile[key] = values.value(name)
 
     def tick(self, server, native_ai=None):
         if not self.tick_begin(server):
@@ -260,6 +294,11 @@ class MobEntity(Entity):
             self.invulnerable_ticks -= 1
             if self.invulnerable_ticks == 0:
                 self.last_hurt = 0.0
+        if self.health <= 0:                        # LivingEntity.tickDeath
+            self.death_time += 1
+            if self.death_time >= 20:
+                self.alive = False
+            return False
         if not self.ai_enabled:
             return False
         if self.attack_cooldown > 0:
@@ -390,7 +429,7 @@ class MobEntity(Entity):
         return True
 
     def _apply_physics(self, server):
-        self.vy = _clamp(self.vy - 0.08, -3.92, 3.92)
+        self.vy = _clamp(self.vy - (0.0 if self.no_gravity else 0.08), -3.92, 3.92)
 
         next_x = self.x + self.vx
         next_z = self.z + self.vz

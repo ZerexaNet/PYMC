@@ -174,9 +174,9 @@ async def _handle_interact(conn: Connection, payload: bytes, server):
         return
 
     damage = get_attack_damage(conn, strength, critical)
-    health_before = entity.health
+    health_before = entity.health + getattr(entity, "absorption", 0.0)
     killed = damage_mob(server, entity, damage, source=conn)
-    if not killed and entity.health >= health_before:
+    if not killed and entity.health + getattr(entity, "absorption", 0.0) >= health_before:
         return  # absorbed by the invulnerability window: no hurt effect, no knockback
     await _broadcast_entity_hurt(server, entity.entity_id, entity.x, entity.z,
                                  attacker=conn, dead=killed)
@@ -237,6 +237,10 @@ def damage_mob(server, entity, amount: float, source=None) -> bool:
     """
     if entity.kind != "mob":
         return False
+    if getattr(entity, "health", 1) <= 0:
+        return False
+    if getattr(entity, "invulnerable", False) and getattr(source, "gamemode", "") != "creative":
+        return False                    # Entity.isInvulnerableTo
     from world.combat_rules import damage_after_invulnerability
     amount, last_hurt, reset = damage_after_invulnerability(
         float(amount), getattr(entity, "invulnerable_ticks", 0), getattr(entity, "last_hurt", 0.0))
@@ -245,7 +249,10 @@ def damage_mob(server, entity, amount: float, source=None) -> bool:
     entity.last_hurt = last_hurt
     if reset:
         entity.invulnerable_ticks = 20
-    entity.health -= float(amount)
+    absorbed = min(getattr(entity, "absorption", 0.0), float(amount))
+    if absorbed > 0:
+        entity.absorption -= absorbed
+    entity.health = max(0.0, entity.health - (float(amount) - absorbed))
     entity.metadata["health"] = entity.health
     from world.vibrations import post
     post(server, "entity_damage", (entity.x, entity.y, entity.z), entity)

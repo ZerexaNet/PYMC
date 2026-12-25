@@ -86,6 +86,9 @@ async def _send_generic_entity_spawn(conn: Connection, entity):
     payload.extend(write_short(_encode_entity_velocity_component(entity.vz)))
     await conn.send_packet(0x01, bytes(payload))
 
+    if entity.kind == "mob" and conn.protocol_version == 767 and hasattr(entity, "attributes"):
+        await _send_mob_state(conn, entity)
+
     if entity.kind == "minecart" and getattr(entity, "passenger", None) is not None:
         from protocol.packet_map import get_clientbound_packet
         pid = get_clientbound_packet(conn.protocol_version, "set_passengers")
@@ -126,6 +129,51 @@ async def _send_generic_entity_spawn(conn: Connection, entity):
         meta.extend(write_ubyte(0xFF))
         pid = get_clientbound_packet(conn.protocol_version, "entity_metadata") or 0x58
         await conn.send_packet(pid, bytes(meta))
+
+
+def build_mob_data(mob) -> bytes:
+    """Set Entity Data: Entity 0 and 2-5, LivingEntity 9 (health, 1.0 for the client until it is told),
+    Sheep 17."""
+    from protocol.data_types import write_float
+    from protocol.text import component_to_nbt
+    from world.entity_nbt import _DYES, name_component
+    name = name_component(mob)
+    out = bytearray(write_varint(mob.entity_id))
+    out += write_ubyte(0) + write_varint(0) + write_ubyte(0x40 if mob.glowing else 0)
+    out += write_ubyte(2) + write_varint(6) + write_boolean(name is not None)
+    if name is not None:
+        out += component_to_nbt(name)
+    for index, value in ((3, mob.custom_name_visible), (4, mob.silent), (5, mob.no_gravity)):
+        out += write_ubyte(index) + write_varint(8) + write_boolean(value)
+    out += write_ubyte(9) + write_varint(3) + write_float(mob.health)
+    if mob.mob_type == "sheep":
+        out += write_ubyte(17) + write_varint(0) + write_ubyte(_DYES.index(mob.color) | (0x10 if mob.sheared else 0))
+    return bytes(out + write_ubyte(0xFF))
+
+
+async def _send_mob_state(conn: Connection, mob):
+    """What ServerEntity.sendPairingData adds to the spawn packet: the entity data and the changed attributes."""
+    from protocol.packet_map import get_clientbound_packet
+    await conn.send_packet(get_clientbound_packet(767, "entity_metadata"), build_mob_data(mob))
+    attributes = mob.attributes.packet(mob.entity_id)
+    if attributes is not None:
+        await conn.send_packet(get_clientbound_packet(767, "entity_update_attributes"), attributes)
+
+
+async def sync_mob_state(server):
+    """ServerEntity.sendDirtyEntityData: tell the watchers when a mob's health, name or attributes changed."""
+    players = None
+    for mob in server.entity_manager.of_kind("mob"):
+        state = (mob.health, mob.custom_name, mob.custom_name_visible, mob.silent, mob.no_gravity, mob.glowing,
+                 mob.sheared, mob.color, mob.attributes_version)
+        if state == getattr(mob, "_sent_state", None):
+            continue
+        mob._sent_state = state
+        if players is None:
+            players = [p for p in server.get_online_players() if p.protocol_version == 767]
+        for conn in players:
+            if mob.entity_id in conn.tracked_entities:
+                await _send_mob_state(conn, mob)
 
 
 def build_entity_teleport_payload(entity) -> bytes:

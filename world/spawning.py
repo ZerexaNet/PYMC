@@ -8,8 +8,10 @@
 #   * passive mobs (pig, cow, sheep) spawn on grass in light 9 or more;
 #   * no spawn within 24 blocks of a player, no spawn in water or lava;
 #   * caps: 70 hostile and 10 passive mobs per online player;
-#   * despawn: any mob with no player within 128 blocks is removed; a hostile
-#     mob further than 32 blocks from every player is removed with a small chance.
+#   * despawn: a hostile mob with no player within 128 blocks is removed, further than
+#     32 blocks from every player with a small chance. Animals (Animal.removeWhenFarAway)
+#     and mobs with PersistenceRequired stay; world/entity_storage.py puts the mobs of
+#     chunks that nobody is near on disk.
 #
 # Approximations: spawn positions are on the surface of the ring around a player
 # (vanilla also spawns in caves), there is no group spawning, and the sky darkness
@@ -154,6 +156,7 @@ def run_spawning(server, tick_count: int) -> int:
     enabled = {"hostile": config.get("spawn-monsters", True) and not peaceful,
                "passive": config.get("spawn-animals", True)}
 
+    storage = getattr(server, "entity_storage", None)
     spawned = 0
     for player in players:
         for category in ("hostile", "passive"):
@@ -166,6 +169,8 @@ def run_spawning(server, tick_count: int) -> int:
                 if pos is None:
                     continue
                 x, y, z = pos
+                if storage is not None and (x >> 4, z >> 4) not in storage.active:
+                    continue
                 if _too_close(players, x + 0.5, y, z + 0.5):
                     continue
                 kinds = HOSTILE if category == "hostile" else PASSIVE
@@ -197,11 +202,10 @@ def run_despawning(server, tick_count: int) -> int:
     removed = 0
     for mob in list(manager.of_kind("mob")):
         category = mob.profile.get("category")
-        if not players:
+        if not players or category != "hostile" or getattr(mob, "persistent", False):
             continue
         nearest = min(math.hypot(p.x - mob.x, p.z - mob.z) for p in players)
-        if nearest > DESPAWN_FAR or (category == "hostile" and nearest > DESPAWN_SOFT
-                                     and rng.random() < DESPAWN_CHANCE):
+        if nearest > DESPAWN_FAR or (nearest > DESPAWN_SOFT and rng.random() < DESPAWN_CHANCE):
             manager.remove_entity(mob.entity_id)
             removed += 1
     return removed

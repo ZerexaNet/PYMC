@@ -143,14 +143,18 @@ class CycleTests(unittest.TestCase):
 
 class DespawnTests(unittest.TestCase):
 
-    def test_far_mobs_are_removed_near_ones_kept(self):
+    def test_far_monsters_are_removed_the_others_kept(self):
         server = _server()
         manager = server.entity_manager
-        far = manager.create_mob(500.0, 64.0, 500.0, mob_type="pig")
-        near = manager.create_mob(3.0, 64.0, 3.0, mob_type="pig")
+        far = manager.create_mob(500.0, 64.0, 500.0, mob_type="zombie")
+        near = manager.create_mob(3.0, 64.0, 3.0, mob_type="zombie")
+        animal = manager.create_mob(500.0, 64.0, 500.0, mob_type="pig")     # Animal.removeWhenFarAway
+        persistent = manager.create_mob(500.0, 64.0, 500.0, mob_type="zombie")
+        persistent.persistent = True
         sp.run_despawning(server, sp.DESPAWN_INTERVAL)
         self.assertIn(far.entity_id, manager.removed)
-        self.assertNotIn(near.entity_id, manager.removed)
+        for mob in (near, animal, persistent):
+            self.assertNotIn(mob.entity_id, manager.removed)
 
     def test_hostile_beyond_32_may_go_but_not_always(self):
         import random as _random

@@ -176,6 +176,7 @@ class MinecraftServer:
         self._chunk_executor: ThreadPoolExecutor | None = None
         self._process_executor: ProcessPoolExecutor | None = None
         self.entity_manager = EntityManager(self)
+        self.entity_storage = None              # world/entity_storage.py, once the world is open
         self.redstone_engine: RedstoneEngine | None = None
 
         # 流体系统
@@ -463,6 +464,8 @@ class MinecraftServer:
         set_too_expensive_limit(self.config.get("anvil-too-expensive-limit", True))
         from world.minecart import load_minecarts
         load_minecarts(self, self.world_storage.world_dir)
+        from world.entity_storage import EntityStorage
+        self.entity_storage = EntityStorage(self)
         self._initialize_terrain_generator()
         await self._pregenerate_spawn_area()
         if self.stop_requested:
@@ -968,6 +971,8 @@ class MinecraftServer:
         container_manager.save(str(self.world_storage.world_dir))
         from world.minecart import save_minecarts
         save_minecarts(self, self.world_storage.world_dir)
+        if self.entity_storage is not None:
+            self.entity_storage.save()
         self.save_level_data()
         self.world_storage.close()
         mc_logger.info(f"ThreadedAnvilChunkStorage ({self.level_name}): All chunks are saved")
@@ -1180,6 +1185,7 @@ class MinecraftServer:
             container_manager.save(str(self.world_storage.world_dir))
             from world.minecart import save_minecarts
             save_minecarts(self, self.world_storage.world_dir)
+            self.entity_storage.save()
             self.save_level_data()
 
         if self.autosave_enabled and tick_count % world_flush_interval == 0:
@@ -1194,14 +1200,18 @@ class MinecraftServer:
         # 基础玩家生存规则
         await self._tick_players(tick_count)
         self.entity_manager.tick()
-        from handlers.play.entities import sync_minecarts
+        from handlers.play.entities import sync_minecarts, sync_mob_state
+        from world.entity_storage import UPDATE_INTERVAL
         await sync_minecarts(self)
         await self._process_world_effects()
+        if self.entity_storage is not None and tick_count % UPDATE_INTERVAL == 0:
+            self.entity_storage.update()
         if self.gamerules.get("doMobSpawning", True):
             from world.spawning import run_despawning, run_spawning
             run_spawning(self, tick_count)
             run_despawning(self, tick_count)
         await self._tick_entity_interactions()
+        await sync_mob_state(self)
         if tick_count % 10 == 0:
             await self._tick_entity_sync()
 
@@ -1547,6 +1557,8 @@ class MinecraftServer:
                     break
 
             if entity.kind == "mob" and entity.metadata.get("category") == "hostile":
+                if not getattr(entity, "ai_enabled", True) or getattr(entity, "health", 1) <= 0:
+                    continue
                 if getattr(entity, "attack_cooldown", 0) > 0:
                     continue
                 profile = getattr(entity, "profile", {})
