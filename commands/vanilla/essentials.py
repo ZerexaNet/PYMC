@@ -41,8 +41,8 @@ def _is_player(obj) -> bool:
 def _entity_name(obj) -> dict:
     if _is_player(obj):
         return player_name(obj)
-    mob_type = getattr(obj, "metadata", {}).get("mob_type") or getattr(obj, "kind", "entity")
-    return {"translate": f"entity.minecraft.{mob_type}", "fallback": str(mob_type)}
+    from world.entity_nbt import display_name
+    return display_name(obj)
 
 
 def _resolve(ctx: CommandContext, spec: str) -> list:
@@ -473,6 +473,8 @@ def register(manager):
             server.world_storage.flush()
             from world.block_behavior import container_manager
             container_manager.save(str(server.world_storage.world_dir))
+            if getattr(server, "entity_storage", None) is not None:
+                server.entity_storage.save()
             server.save_level_data()
         except Exception:
             return await ctx.fail(translate("commands.save.failed"))
@@ -1129,10 +1131,27 @@ def register(manager):
                 return await ctx.fail(translate("argument.pos3d.incomplete"))
         x, y, z = position
         manager_ = ctx.server.entity_manager
+        from world.snbt import SnbtError, parse_compound, split_arguments
+        nbt_text = split_arguments(ctx.input_string, 5)[1] if len(args) > 4 else ""
+        try:
+            nbt = parse_compound(nbt_text) if nbt_text else None
+        except SnbtError as e:
+            return await ctx.fail(e.component)
         if entity_type == "lightning_bolt":
             entity = manager_.create_lightning(x, y, z)
         elif entity_type in MOB_PROFILES:
-            entity = manager_.create_mob(x, y, z, mob_type=entity_type)
+            from world.entities import MobEntity
+            from world.entity_nbt import load_mob
+            entity = MobEntity(ctx.server.get_next_entity_id(), x, y, z, entity_type)
+            if nbt is not None:
+                try:
+                    load_mob(entity, nbt)
+                except (ValueError, OverflowError):
+                    return await ctx.fail(translate("commands.summon.failed"))
+                entity.x, entity.y, entity.z = x, y, z
+            if any(entity.uuid_value == mob.uuid_value for mob in manager_.of_kind("mob")):
+                return await ctx.fail(translate("commands.summon.failed.uuid"))
+            manager_.add_entity(entity)
         else:
             from protocol.gamedata import entity_type_ids
             if f"minecraft:{entity_type}" not in entity_type_ids():
@@ -1150,9 +1169,7 @@ def register(manager):
             hook_entity_spawn(ctx.server, entity.entity_id, entity_type, x, y, z)
         except Exception:
             pass
-        await ctx.success(translate(
-            "commands.summon.success",
-            {"translate": f"entity.minecraft.{entity_type}", "fallback": entity_type}))
+        await ctx.success(translate("commands.summon.success", _entity_name(entity)))
         return SUCCESS
 
-    _command(manager, "summon", _summon, "command.summon", "summon <entity> [<pos>]")
+    _command(manager, "summon", _summon, "command.summon", "summon <entity> [<pos>] [<nbt>]")

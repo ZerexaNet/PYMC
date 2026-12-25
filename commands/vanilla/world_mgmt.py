@@ -92,9 +92,7 @@ _attribute_modifiers: dict[int, dict[str, list[dict]]] = {}  # entity_id -> {att
 # ============================================================
 
 def _get_attribute_base(entity, attr_name: str) -> float:
-    """Get the base value of an attribute for an entity."""
-    from world.entities import MobEntity
-
+    """Players only; mobs have real attributes (world/attributes.py)."""
     attr_key = attr_name.replace("minecraft:", "")
     info = ATTRIBUTES.get(attr_key, ATTRIBUTES.get(f"generic.{attr_key}"))
 
@@ -102,32 +100,89 @@ def _get_attribute_base(entity, attr_name: str) -> float:
         if "max_health" in attr_key:
             return entity.health
         return info["default"] if info else 0.0
-    elif isinstance(entity, MobEntity):
-        if "max_health" in attr_key:
-            return entity.max_health
-        if "follow_range" in attr_key:
-            return entity.profile.get("follow_range", 16.0)
-        if "attack_damage" in attr_key:
-            return entity.profile.get("attack_damage", 2.0)
-        if "movement_speed" in attr_key:
-            return entity.profile.get("speed", 0.05)
-        return info["default"] if info else 0.0
     return 0.0
 
 
-def _set_attribute_base(entity, attr_name: str, value: float):
-    """Set the base value of an attribute for an entity."""
-    from world.entities import MobEntity
+async def _mob_attribute(ctx: CommandContext, mob, attr_name: str, args: list[str]) -> int:
+    """AttributeCommand, for ``args`` after the attribute."""
+    from commands.vanilla.essentials import _entity_name, _incomplete
+    from protocol.text import translate
+    from world.attributes import OPERATIONS, attribute_name
 
+    key = attribute_name(attr_name)
+    if key is None:
+        return await ctx.fail(translate("argument.resource.not_found", attr_name, "minecraft:attribute"))
+    name, label = _entity_name(mob), translate("attribute.name." + key, fallback=key)
+    attributes = mob.attributes
+    if key not in attributes:
+        return await ctx.fail(translate("commands.attribute.failed.no_attribute", name, label))
+
+    async def show(value, message, given, *before):
+        scale = float(given[0]) if given else 1.0
+        await ctx.success(translate(message, *before, label, name, value), False)
+        return int(value * scale)
+
+    try:
+        action, rest = args[0], args[1:]
+        if action == "get":
+            return await show(attributes.value(key), "commands.attribute.value.get.success", rest)
+        if action == "set":                             # not vanilla; kept from the older command
+            action, rest = "base", ["set", *rest]
+        if action == "base":
+            if rest[0] == "get":
+                return await show(attributes.base(key), "commands.attribute.base_value.get.success", rest[1:])
+            if rest[0] == "set":
+                value = _finite(rest[1])
+                attributes.set_base(key, value)
+                await ctx.success(translate("commands.attribute.base_value.set.success", label, name, value), False)
+                return SUCCESS
+        elif action == "modifier":
+            if rest[0] == "add":
+                modifier, amount, operation = rest[1], _finite(rest[2]), rest[3]
+                if operation not in OPERATIONS:
+                    return await _incomplete(ctx)
+                if not attributes.add_modifier(key, modifier, amount, operation):
+                    return await ctx.fail(translate("commands.attribute.failed.modifier_already_present",
+                                                    _resource(modifier), label, name))
+                await ctx.success(translate("commands.attribute.modifier.add.success",
+                                            _resource(modifier), label, name), False)
+                return SUCCESS
+            modifier = rest[2] if rest[:2] == ["value", "get"] else rest[1]
+            value = attributes.modifier(key, modifier)
+            if value is None and rest[0] in ("remove", "value"):
+                return await ctx.fail(translate("commands.attribute.failed.no_modifier",
+                                                label, name, _resource(modifier)))
+            if rest[0] == "remove":
+                attributes.remove_modifier(key, modifier)
+                await ctx.success(translate("commands.attribute.modifier.remove.success",
+                                            _resource(modifier), label, name), False)
+                return SUCCESS
+            if rest[:2] == ["value", "get"]:
+                return await show(value, "commands.attribute.modifier.value.get.success", rest[3:],
+                                  _resource(modifier))
+    except (IndexError, ValueError):
+        pass
+    return await _incomplete(ctx)
+
+
+def _resource(text: str) -> str:
+    return text if ":" in text else "minecraft:" + text
+
+
+def _finite(text: str) -> float:
+    value = float(text)
+    if value != value or value in (float("inf"), float("-inf")):
+        raise ValueError(text)
+    return value
+
+
+def _set_attribute_base(entity, attr_name: str, value: float):
+    """Players only."""
     attr_key = attr_name.replace("minecraft:", "")
 
     if isinstance(entity, Connection):
         if "max_health" in attr_key:
             entity.health = value
-    elif isinstance(entity, MobEntity):
-        if "max_health" in attr_key:
-            entity.max_health = value
-            entity.health = min(entity.health, value)
 
 
 # ============================================================
@@ -779,6 +834,8 @@ def register(manager):
         target = targets[0]
 
         attr_name = args[1].lower()
+        if getattr(target, "attributes", None) is not None:
+            return await _mob_attribute(ctx, target, attr_name, args[2:])
         if ":" not in attr_name:
             attr_name = f"minecraft:{attr_name}"
 

@@ -68,7 +68,8 @@ class SelectorArgs:
     # Predicate
     predicate: str | None = None
     # NBT
-    nbt: str | None = None
+    nbt: dict | None = None
+    nbt_negate: bool = False
     # Scores
     scores: dict[str, tuple[int | None, int | None]] = field(default_factory=dict)
     # Advancements (not fully supported)
@@ -157,10 +158,10 @@ def _split_selector_args(content: str) -> list[str]:
         if ch == '"' and depth == 0:
             in_quotes = not in_quotes
             current.append(ch)
-        elif ch == '[' and not in_quotes:
+        elif ch in '[{' and not in_quotes:
             depth += 1
             current.append(ch)
-        elif ch == ']' and not in_quotes:
+        elif ch in ']}' and not in_quotes:
             depth -= 1
             current.append(ch)
         elif ch == ',' and depth == 0 and not in_quotes:
@@ -222,7 +223,9 @@ def _apply_selector_arg(args: SelectorArgs, key: str, value: str, negate: bool):
     elif key == "predicate":
         args.predicate = value
     elif key == "nbt":
-        args.nbt = value
+        from world.snbt import parse_compound
+        args.nbt_negate = value.startswith("!")
+        args.nbt = parse_compound(value.lstrip("!"))
     elif key == "scores":
         # scores={obj=5..10, obj2=3}
         inner = value.strip("{}")
@@ -422,7 +425,11 @@ def _matches_selector(
 
     # Name check
     if args.name is not None:
-        name = getattr(entity, 'username', '') or getattr(entity, 'custom_name', '') or ''
+        name = getattr(entity, 'username', '') or ''
+        if not name and getattr(entity, 'custom_name', None):
+            from protocol.text import plain_text
+            from world.entity_nbt import name_component
+            name = plain_text(name_component(entity) or "")
         matches_name = name.lower() == args.name.lower()
         if args.name_negate:
             if matches_name:
@@ -465,6 +472,12 @@ def _matches_selector(
         if args.x_rotation_min is not None and pitch < args.x_rotation_min:
             return False
         if args.x_rotation_max is not None and pitch > args.x_rotation_max:
+            return False
+
+    if args.nbt is not None:
+        from world.entity_nbt import save
+        from world.snbt import matches
+        if matches(args.nbt, save(entity)) == args.nbt_negate:
             return False
 
     return True

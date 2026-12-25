@@ -537,6 +537,7 @@ class AnvilRegion:
         region = AnvilRegion()
         region.chunks = list(reader.chunks)
         region.timestamps = list(reader.timestamps)
+        region.skipped_chunks = reader.skipped_chunks
         return region
 
     def write(self, filepath: str, compression_level: int | None = None, **_kwargs):

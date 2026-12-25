@@ -5,6 +5,7 @@
 
 import json
 import logging
+import math
 
 from commands.framework import Command, CommandContext, SUCCESS, FAILURE
 from commands.selector import resolve_selector
@@ -34,29 +35,12 @@ def register(manager):
 
         target_type = args[1].lower()
 
+        if target_type == "entity":
+            return await _entity_data(ctx, action)
+
         # === data get ===
         if action == "get":
-            if target_type == "entity":
-                if len(args) < 3:
-                    await ctx.reply("[PyMC] 用法: data get entity <选择器> [路径]")
-                    return FAILURE
-                targets = resolve_selector(ctx.server, ctx.sender, args[2])
-                if not targets:
-                    await ctx.reply(f"[PyMC] 未找到实体: {args[2]}")
-                    return FAILURE
-                target = targets[0]
-                path = args[3] if len(args) >= 4 else None
-
-                # Build data from entity attributes
-                data = _get_entity_data(target)
-                if path:
-                    data = _traverse_path(data, path)
-
-                result = json.dumps(data, ensure_ascii=False, indent=2) if isinstance(data, dict) else str(data)
-                await ctx.reply(f"[PyMC] 数据: {result}")
-                return SUCCESS
-
-            elif target_type == "block":
+            if target_type == "block":
                 if len(args) < 5:
                     await ctx.reply("[PyMC] 用法: data get block <x> <y> <z> [路径]")
                     return FAILURE
@@ -97,57 +81,7 @@ def register(manager):
                 await ctx.reply(f"[PyMC] 存储 {args[2]} 无数据 (存储系统暂未实现)")
                 return SUCCESS
 
-        # === data merge ===
-        if action == "merge":
-            if target_type == "entity":
-                if len(args) < 4:
-                    await ctx.reply("[PyMC] 用法: data merge entity <选择器> <NBT>")
-                    return FAILURE
-                targets = resolve_selector(ctx.server, ctx.sender, args[2])
-                if not targets:
-                    await ctx.reply(f"[PyMC] 未找到实体: {args[2]}")
-                    return FAILURE
-                nbt_str = args[3]
-                try:
-                    nbt_data = json.loads(nbt_str)
-                except json.JSONDecodeError:
-                    await ctx.reply("[PyMC] NBT 格式无效")
-                    return FAILURE
-
-                # Merge NBT into entity metadata
-                for target in targets:
-                    if hasattr(target, 'metadata') and isinstance(target.metadata, dict):
-                        _deep_merge(target.metadata, nbt_data)
-
-                await ctx.reply(f"[PyMC] 已合并数据到 {len(targets)} 个实体")
-                return SUCCESS
-            else:
-                await ctx.reply(f"[PyMC] data merge {target_type} 暂未完全实现")
-                return FAILURE
-
-        # === data modify ===
-        if action == "modify":
-            await ctx.reply("[PyMC] data modify 暂未完全实现")
-            return FAILURE
-
-        # === data remove ===
-        if action == "remove":
-            if target_type == "entity":
-                if len(args) < 4:
-                    await ctx.reply("[PyMC] 用法: data remove entity <选择器> <路径>")
-                    return FAILURE
-                targets = resolve_selector(ctx.server, ctx.sender, args[2])
-                path = args[3]
-                for target in targets:
-                    if hasattr(target, 'metadata') and isinstance(target.metadata, dict):
-                        _remove_path(target.metadata, path)
-                await ctx.reply(f"[PyMC] 已从 {len(targets)} 个实体移除路径 {path}")
-                return SUCCESS
-            else:
-                await ctx.reply(f"[PyMC] data remove {target_type} 暂未完全实现")
-                return FAILURE
-
-        await ctx.reply(f"[PyMC] 用法: data <get|merge|modify|remove> ...")
+        await ctx.reply(f"[PyMC] data {action} {target_type} 暂未实现")
         return FAILURE
 
     def _suggest(ctx: CommandContext) -> list[str]:
@@ -169,39 +103,78 @@ def register(manager):
     manager.register(cmd)
 
 
-def _get_entity_data(entity) -> dict:
-    """Get serializable data from an entity."""
-    from network.connection import Connection
-    if isinstance(entity, Connection):
-        data = {
-            "type": "minecraft:player",
-            "username": entity.username,
-            "uuid": str(entity.uuid),
-            "position": [entity.x, entity.y, entity.z],
-            "rotation": [entity.yaw, entity.pitch],
-            "gamemode": entity.gamemode,
-            "health": entity.health,
-            "food": entity.food,
-            "experience_level": entity.experience_level,
-            "experience_total": entity.experience_total,
-            "on_ground": entity.on_ground,
-        }
-        if entity.inventory_obj is not None:
-            data["inventory"] = entity.inventory_obj.serialize()
-        return data
-    else:
-        data = {
-            "entity_id": getattr(entity, 'entity_id', -1),
-            "type": f"minecraft:{getattr(entity, 'kind', 'unknown')}",
-            "position": [getattr(entity, 'x', 0), getattr(entity, 'y', 0), getattr(entity, 'z', 0)],
-            "rotation": [getattr(entity, 'yaw', 0), getattr(entity, 'pitch', 0)],
-            "alive": getattr(entity, 'alive', False),
-        }
-        if hasattr(entity, 'mob_type'):
-            data["mob_type"] = entity.mob_type
-        if hasattr(entity, 'metadata'):
-            data["metadata"] = dict(entity.metadata)
-        return data
+async def _entity_data(ctx: CommandContext, action: str) -> int:
+    """DataCommands with EntityDataAccessor: vanilla NBT, messages and results."""
+    from commands.vanilla.essentials import _entity_name, _is_player
+    from protocol.text import translate
+    from world.entity_nbt import load_mob, save
+    from world.snbt import (NbtPath, SnbtError, copy, is_number, merge, number, parse_compound, parse, same,
+                            split_arguments, to_component)
+
+    found, rest = split_arguments(ctx.input_string, 4)          # data <action> entity <target>
+    if len(found) < 4:
+        return await ctx.fail(translate("command.unknown.argument"))
+    targets = resolve_selector(ctx.server, ctx.sender, found[3])
+    if len(targets) != 1:
+        return await ctx.fail(translate("argument.entity.toomany" if targets
+                                        else "argument.entity.notfound.entity"))
+    entity, name = targets[0], _entity_name(targets[0])
+    data = save(entity)
+    try:
+        if action == "get":
+            if not rest:
+                await ctx.success(translate("commands.data.entity.query", name, to_component(data)), False)
+                return SUCCESS
+            path = NbtPath(rest)
+            values = path.get(data)
+            if len(values) > 1:
+                return await ctx.fail(translate("commands.data.get.multiple"))
+            value = values[0]
+            if path.rest:
+                try:
+                    scale = float(path.rest)
+                except ValueError:
+                    return await ctx.fail(translate("parsing.double.invalid", path.rest))
+                if not is_number(value):
+                    return await ctx.fail(translate("commands.data.get.invalid", path.text))
+                result = math.floor(number(value) * scale)
+                await ctx.success(translate("commands.data.entity.get", path.text, name, f"{scale:.2f}", result), False)
+                return result
+            await ctx.success(translate("commands.data.entity.query", name, to_component(value)), False)
+            return math.floor(number(value)) if is_number(value) else len(getattr(value, "values", value)) \
+                if not isinstance(value, dict) else len(value)
+
+        new = copy(data)
+        if action == "merge":
+            merge(new, parse_compound(rest))
+            changed = not same(new, data)
+        else:
+            path = NbtPath(rest)
+            if action == "remove":
+                changed = path.remove(new)
+            else:
+                words, value = split_arguments(path.rest, 2)
+                if words != ["set", "value"]:
+                    await ctx.reply("[PyMC] data modify 目前只支持: data modify entity <目标> <路径> set value <值>")
+                    return FAILURE
+                changed = path.set(new, parse(value))
+    except SnbtError as e:
+        return await ctx.fail(e.component)
+    if not changed:
+        return await ctx.fail(translate("commands.data.merge.failed"))
+    if _is_player(entity):
+        return await ctx.fail(translate("commands.data.entity.invalid"))
+    if entity.kind != "mob":
+        await ctx.reply("[PyMC] 目前只能修改生物的数据")
+        return FAILURE
+    new["UUID"] = data["UUID"]                                  # EntityDataAccessor.setData keeps it
+    try:
+        load_mob(entity, new)
+    except (ValueError, OverflowError):
+        load_mob(entity, data)
+        return await ctx.fail(translate("commands.data.merge.failed"))
+    await ctx.success(translate("commands.data.entity.modified", name))
+    return SUCCESS
 
 
 def _traverse_path(data: dict, path: str):
@@ -221,24 +194,3 @@ def _traverse_path(data: dict, path: str):
         if current is None:
             return None
     return current
-
-
-def _deep_merge(target: dict, source: dict):
-    """Deep merge source into target dict."""
-    for key, value in source.items():
-        if key in target and isinstance(target[key], dict) and isinstance(value, dict):
-            _deep_merge(target[key], value)
-        else:
-            target[key] = value
-
-
-def _remove_path(data: dict, path: str):
-    """Remove a path from a dict."""
-    parts = path.split(".")
-    current = data
-    for part in parts[:-1]:
-        if not isinstance(current, dict) or part not in current:
-            return
-        current = current[part]
-    if isinstance(current, dict):
-        current.pop(parts[-1], None)
