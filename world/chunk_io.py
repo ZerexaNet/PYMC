@@ -183,6 +183,8 @@ STATE_ID_TO_BLOCK, BLOCK_KEY_TO_STATE_ID, BLOCK_NAME_TO_DEFAULT_STATE = _build_b
 # Chunks written by this version carry this tag; see _uses_legacy_state_order().
 PYMC_STATE_ORDER_TAG = "PyMCStateOrder"
 PYMC_STATE_ORDER = 2
+# In chunks whose generated fluids have been checked by FluidSystem._check_new_chunk
+PYMC_FLUIDS_TAG = "PyMCFluidsSettled"
 
 
 def _uses_legacy_state_order(root: dict) -> bool:
@@ -199,6 +201,12 @@ def _uses_legacy_state_order(root: dict) -> bool:
     last_update = root.get("LastUpdate", 0)
     last_update = getattr(last_update, "value", last_update)
     return int(last_update or 0) == 0
+
+
+def fluids_unsettled(data: bytes) -> bool:
+    """True for a chunk (uncompressed NBT) that PyMC saved before its fluids were checked. Chunks of
+    a vanilla world have neither tag and are left alone."""
+    return PYMC_STATE_ORDER_TAG.encode() in data and PYMC_FLUIDS_TAG.encode() not in data
 
 
 def is_pymc_chunk_data(data: bytes) -> bool:
@@ -331,7 +339,8 @@ def _build_section_nbt(section_blocks: list[list[list[int]]], section_y: int,
 
 
 def serialize_chunk(chunk_blocks: list[list[list[int]]], chunk_x: int = 0,
-                    chunk_z: int = 0, chunk_biomes: list[list[int]] | None = None) -> bytes:
+                    chunk_z: int = 0, chunk_biomes: list[list[int]] | None = None,
+                    fluids_settled: bool = True) -> bytes:
     """
     将区块方块数组编码为原版 Chunk NBT。
 
@@ -364,6 +373,7 @@ def serialize_chunk(chunk_blocks: list[list[list[int]]], chunk_x: int = 0,
         },
         "sections": sections,
         PYMC_STATE_ORDER_TAG: PYMC_STATE_ORDER,
+        **({PYMC_FLUIDS_TAG: NbtByte(1)} if fluids_settled else {}),
         "block_ticks": [],
         "fluid_ticks": [],
         "PostProcessing": [[] for _ in range(NUM_SECTIONS)],
