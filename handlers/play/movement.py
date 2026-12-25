@@ -171,7 +171,7 @@ async def _notify_block_inside(conn: Connection, server):
     if getattr(conn, "_redstone_cell", None) == cell:
         return
     conn._redstone_cell = cell
-    engine.on_entity_move(*cell)
+    engine.on_entity_move(*cell, conn)
     if hasattr(server, "flush_redstone_output"):
         await server.flush_redstone_output()
 

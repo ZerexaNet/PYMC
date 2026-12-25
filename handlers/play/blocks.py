@@ -499,8 +499,11 @@ async def _swap_hands(conn: Connection, server):
         return
     slot = conn.selected_hotbar_slot
     main, off = inv.get_slot(slot), inv.get_slot(40)
+    from world.vibrations import equipment, post_equipment
+    held = equipment(conn, (40, slot))
     inv.set_slot(slot, off)
     inv.set_slot(40, main)
+    post_equipment(server, conn, held)
     conn.inventory_state_id += 1
     from world.inventory import send_slot_update
     await send_slot_update(conn, slot)
@@ -538,6 +541,7 @@ def _drop_held_item(conn: Connection, server, whole_stack: bool = True):
         entity.vx = -math.sin(yaw) * math.cos(pitch) * 0.3
         entity.vy = -math.sin(pitch) * 0.3 + 0.1
         entity.vz = math.cos(yaw) * math.cos(pitch) * 0.3
+        entity.thrower = conn
         entity.pickup_delay = 40  # 原版: 丢出的物品 2 秒内不能拾取
         await broadcast_entity_spawn(server, entity)
 
@@ -677,6 +681,9 @@ async def _use_item_on(conn: Connection, server, hand: int,
             if target_name in RAIL_NAMES:
                 cart = spawn_minecart(server, held.item_id, target_x, target_y, target_z, getattr(conn, "yaw", 0.0))
                 if cart is not None:
+                    from world.vibrations import post_at_block
+                    post_at_block(server, "entity_place", (target_x, target_y, target_z), conn,
+                                  _get_block_at(server, target_x, target_y - 1, target_z))
                     from handlers.play.entities import broadcast_entity_spawn
                     await broadcast_entity_spawn(server, cart)
                     _consume_placement_item(conn, held.item_id)

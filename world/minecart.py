@@ -137,7 +137,7 @@ class MinecartEntity(Entity):
             if rail[0] == "minecraft:detector_rail":
                 engine = getattr(server, "redstone_engine", None)
                 if engine is not None:
-                    engine.on_entity_move(bx, by, bz)        # DetectorRailBlock.entityInside
+                    engine.on_entity_move(bx, by, bz, self)        # DetectorRailBlock.entityInside
         else:
             self.on_rail = False
             self._come_off_track(server)
@@ -415,8 +415,10 @@ def break_minecart(server, entity, drop: bool = True):
     return spawned
 
 
-def hurt_minecart(server, entity, amount: float, creative: bool):
+def hurt_minecart(server, entity, amount: float, creative: bool, attacker=None):
     """AbstractMinecart.hurt: damage builds up (x10). Returns the dropped items when it broke, else None."""
+    from .vibrations import post
+    post(server, "entity_damage", (entity.x, entity.y, entity.z), attacker)
     if creative:
         return break_minecart(server, entity, drop=False)
     entity.damage += amount * 10.0
@@ -466,21 +468,27 @@ def load_minecarts(server, world_dir) -> int:
 
 # ------------------------------------------------------------------ riding
 
-def mount(cart, player) -> bool:
+def mount(cart, player, server=None) -> bool:
     if cart.container is not None or cart.passenger is not None or getattr(player, "vehicle", None) is not None:
         return False
     cart.passenger = player
+    if server is not None:
+        from .vibrations import post
+        post(server, "entity_mount", (cart.x, cart.y, cart.z), player)
     player.vehicle = cart
     player.vehicle_input = (0.0, 0.0)
     return True
 
 
-def dismount(player):
+def dismount(player, server=None):
     cart = getattr(player, "vehicle", None)
     player.vehicle = None
     player.vehicle_input = (0.0, 0.0)
     if cart is not None and cart.passenger is player:
         cart.passenger = None
+        if server is not None:
+            from .vibrations import post
+            post(server, "entity_dismount", (cart.x, cart.y, cart.z), player)
     return cart
 
 

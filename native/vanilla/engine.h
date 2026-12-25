@@ -64,7 +64,7 @@ enum Flags { UPDATE_NEIGHBORS = 1, UPDATE_CLIENTS = 2, UPDATE_INVISIBLE = 4, UPD
              UPDATE_SUPPRESS_DROPS = 32, UPDATE_MOVE_BY_PISTON = 64, UPDATE_ALL = 3 };
 enum Priority { EXTREMELY_HIGH = -3, VERY_HIGH = -2, HIGH = -1, NORMAL = 0 };
 enum EffectKind { FX_DROP = 1, FX_SOUND = 2, FX_NOTE = 3, FX_DISPENSE = 4, FX_PRIME_TNT = 5, FX_BURNOUT = 6, FX_CRAFT = 7,
-                  FX_GAME_EVENT = 8 };
+                  FX_GAME_EVENT = 8, FX_SHRIEKER_RESPOND = 9 };
 // game events (GameEvent.*) for world/vibrations.py; names in world/rs/native.py GAME_EVENTS
 enum GameEventId { EV_BLOCK_ACTIVATE = 1, EV_BLOCK_DEACTIVATE = 2, EV_BLOCK_ATTACH = 3, EV_BLOCK_DETACH = 4, EV_BLOCK_OPEN = 5,
                    EV_BLOCK_CLOSE = 6, EV_BLOCK_DESTROY = 7, EV_NOTE_BLOCK_PLAY = 8, EV_PRIME_FUSE = 9 };
@@ -129,6 +129,7 @@ struct Behavior {
     virtual void entity_inside(Level&, int, Pos) {}
     virtual void lightning_strike(Level&, int, Pos) {}
     virtual bool sculk_activate(Level&, int, Pos, int, int) { return false; }  // power, frequency
+    virtual bool shriek(Level&, int, Pos) { return false; }
 };
 
 struct MovingPiston {

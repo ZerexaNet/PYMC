@@ -28,7 +28,7 @@ from .core import name_of
 
 logger = logging.getLogger("PyMC.红石")
 
-ABI_VERSION = 14
+ABI_VERSION = 15
 
 LOAD_CHUNK = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_uint16))
 CONTAINER_SIGNAL = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
@@ -44,6 +44,7 @@ COMPOST = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_int)
 CHUNK_BYTES = 384 * 16 * 16 * 2
 
 FX_DROP, FX_SOUND, FX_NOTE, FX_DISPENSE, FX_PRIME_TNT, FX_BURNOUT, FX_CRAFT, FX_GAME_EVENT = 1, 2, 3, 4, 5, 6, 7, 8
+FX_SHRIEKER_RESPOND = 9
 GAME_EVENTS = {1: "block_activate", 2: "block_deactivate", 3: "block_attach", 4: "block_detach", 5: "block_open",
                6: "block_close", 7: "block_destroy", 8: "note_block_play", 9: "prime_fuse"}
 SOUNDS = {1: "minecraft:block.lever.click", 2: "minecraft:block.stone_button.click_on",
@@ -617,7 +618,7 @@ class NativeRedstoneEngine(RedstoneEngine):
         if name_of(state) == "minecraft:redstone_wire" and _holds_placeable_item(player):
             return False
         handled = bool(self.lib.vrs_use(int(x), int(y), int(z)))
-        self._finish_step()
+        self._finish_step_by((int(x), int(y), int(z)), player)
         return handled
 
     def on_lightning_strike(self, x: int, y: int, z: int):
@@ -635,10 +636,24 @@ class NativeRedstoneEngine(RedstoneEngine):
         """Level.getSignal(pos, direction)"""
         return self.lib.vrs_signal(int(x), int(y), int(z), DIR_NAMES.index(direction))
 
-    def on_entity_move(self, x: int, y: int, z: int):
+    def on_shriek(self, x: int, y: int, z: int) -> bool:
+        """SculkShriekerBlockEntity.shriek. False when it already shrieks."""
+        done = self.lib.vrs_shriek(int(x), int(y), int(z))
+        self._finish_step()
+        return bool(done)
+
+    def on_entity_move(self, x: int, y: int, z: int, entity=None):
         self.lib.vrs_entity_inside(int(x), int(y), int(z))
         if self.lib.vrs_pending_changes():
+            self._finish_step_by((int(x), int(y), int(z)), entity)
+
+    def _finish_step_by(self, pos, entity):
+        """Finish a step that ``entity`` started by using the block at ``pos``."""
+        self._actor = (pos, entity)
+        try:
             self._finish_step()
+        finally:
+            self._actor = None
 
     # ---------------------------------------------------------------- outputs
 
@@ -681,6 +696,8 @@ class NativeRedstoneEngine(RedstoneEngine):
                     manager.create_tnt(x + 0.5, y, z + 0.5)
             elif kind == FX_GAME_EVENT:
                 events.append((pos, GAME_EVENTS[a], b if b >= 0 else None))
+            elif kind == FX_SHRIEKER_RESPOND:
+                self.pending_effects.append(("shrieker_respond", {"pos": pos, "can_summon": bool(a)}))
             elif kind == FX_CRAFT:
                 self.pending_effects.append(("craft", {"pos": pos}))
             elif kind == FX_DISPENSE:
@@ -699,7 +716,7 @@ class NativeRedstoneEngine(RedstoneEngine):
         if events:
             from .. import vibrations
             self._game_events = []
-            vibrations.post_block_events(self.server, events)
+            vibrations.post_block_events(self.server, events, self._actor)
 
     def _apply_changes(self, changes):
         storage = getattr(self.server, "world_storage", None)

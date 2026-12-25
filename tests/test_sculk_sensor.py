@@ -236,7 +236,7 @@ class GameEventTest(_Case):
         super().setUp()
         self.events = []
         original = vibrations.post_block_events
-        vibrations.post_block_events = lambda server, events: self.events.extend(
+        vibrations.post_block_events = lambda server, events, actor=None: self.events.extend(
             (pos, event) for pos, event, _ in events)
         self.addCleanup(setattr, vibrations, "post_block_events", original)
 
@@ -345,7 +345,8 @@ class MovementTest(_Case):
         for x in range(0, 12):
             self.w.set(x, 63, 0, S("water"))
             self.w.set(x, 64, 0, S("water"))
-        self.assertEqual({e for e, _ in self.walk(6, on_ground=False)}, {"swim"})
+        events = [e for e, _ in self.walk(6, on_ground=False)]
+        self.assertEqual((events[0], set(events[1:])), ("splash", {"swim"}))      # splash once, on entering
 
     def test_walking_on_a_sensor_even_when_sneaking(self):
         self.w.set(0, 64, 0, S("sculk_sensor"))

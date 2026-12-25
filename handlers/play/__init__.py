@@ -287,7 +287,10 @@ async def handle_play(conn: Connection, packet_id: int, payload: bytes,
     elif name == "block_place":
         await _handle_block_place(conn, payload, server)
     elif name == "click_container":
+        from world.vibrations import equipment, post_equipment
+        worn = equipment(conn)
         await _handle_click_container(conn, payload, server)
+        post_equipment(server, conn, worn)
         from handlers.play.players import broadcast_player_equipment
         await broadcast_player_equipment(server, conn)
     elif name == "close_container":
@@ -308,7 +311,10 @@ async def handle_play(conn: Connection, packet_id: int, payload: bytes,
         from world.enchanting_window import handle_enchant_button
         await handle_enchant_button(conn, payload, server)
     elif name == "set_creative_mode_slot":
+        from world.vibrations import equipment, post_equipment
+        worn = equipment(conn)
         await _handle_creative_inventory_action(conn, payload, server)
+        post_equipment(server, conn, worn)
         from handlers.play.players import broadcast_player_equipment
         await broadcast_player_equipment(server, conn)
     elif name == "entity_action":
@@ -406,7 +412,7 @@ async def _handle_steer_vehicle(conn: Connection, payload: bytes, server):
     if flags & 0x02:
         from world.minecart import dismount
         from handlers.play.entities import broadcast_passengers
-        cart = dismount(conn)
+        cart = dismount(conn, server)
         if cart is not None:
             await broadcast_passengers(server, cart)
             from commands.vanilla.essentials import teleport

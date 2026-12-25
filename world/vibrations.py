@@ -5,6 +5,9 @@ game tick (nearest, then highest frequency) starts travelling on the next tick, 
 and then activates the sensor through the redstone engine. The block states, the 30 / 10 / 10 tick
 phases and the comparator output are in the engines (world/rs/blocks.py SculkSensor).
 
+Sculk shriekers listen the same way, but only to the click of a sensor that a player set off
+(world/sculk_shrieker.py). That is why events carry the entity that caused them.
+
 A vibration that is travelling when the server stops is lost (vanilla saves it in the block entity).
 """
 
@@ -16,10 +19,12 @@ from functools import cache
 
 from .block_index import ChunkBlockIndex
 from .hopper_counter import game_time
+from .sculk_shrieker import SHRIEKER
 
 SENSOR = "minecraft:sculk_sensor"
 CALIBRATED = "minecraft:calibrated_sculk_sensor"
-RADIUS = {SENSOR: 8, CALIBRATED: 16}            # VibrationUser.getListenerRadius
+SENSORS = (SENSOR, CALIBRATED)
+RADIUS = {SENSOR: 8, CALIBRATED: 16, SHRIEKER: 8}   # VibrationUser.getListenerRadius
 MAX_RADIUS = 16                                 # GameEvent.DEFAULT_NOTIFICATION_RADIUS
 
 # VibrationSystem.VIBRATION_FREQUENCY_FOR_EVENT; also exactly the events of #minecraft:vibrations
@@ -42,6 +47,7 @@ FREQUENCY = {
     "entity_die": 15, "explode": 15,
     **{f"resonate_{n}": n for n in range(1, 16)},
 }
+CLICKING = "sculk_sensor_tendrils_clicking"     # #minecraft:shrieker_can_listen; not a vibration for sensors
 # #minecraft:ignore_vibrations_sneaking (item_interact_start is no vibration at all)
 IGNORE_SNEAKING = frozenset({"hit_ground", "projectile_shoot", "step", "swim", "item_interact_finish"})
 
@@ -79,17 +85,18 @@ class VibrationData:
         if best is not None:
             if now != self.candidate_time or vibration.distance > best.distance:
                 return
-            if vibration.distance == best.distance and FREQUENCY[vibration.event] <= FREQUENCY[best.event]:
+            if vibration.distance == best.distance and FREQUENCY.get(vibration.event, 0) <= FREQUENCY.get(best.event, 0):
                 return
         self.candidate, self.candidate_time = vibration, now
 
 
 @dataclass
 class _Vibrations:
-    """Per-server state: sensors with a vibration, and packets for the next tick()."""
-    data: dict = field(default_factory=dict)        # sensor pos -> VibrationData
+    """Per-server state: sensors and shriekers with a vibration, and packets for the next tick()."""
+    data: dict = field(default_factory=dict)        # listener pos -> VibrationData
     particles: list = field(default_factory=list)   # (source, sensor pos, arrival ticks)
     sounds: list = field(default_factory=list)      # (pos, sound, pitch)
+    shrieks: list = field(default_factory=list)     # pos
 
 
 def _state_of(server) -> _Vibrations:
@@ -97,12 +104,16 @@ def _state_of(server) -> _Vibrations:
 
 
 @cache
+def _wool_names() -> tuple[frozenset[str], frozenset[str]]:
+    from .hopper_counter import DYES
+    return frozenset(f"minecraft:{dye}_wool" for dye in DYES), frozenset(f"minecraft:{dye}_carpet" for dye in DYES)
+
+
+@cache
 def _wool_states() -> tuple[frozenset[int], frozenset[int]]:
     """(#minecraft:occludes_vibration_signals: wool, #minecraft:dampens_vibrations: wool and carpets)"""
     from .chunk_io import STATE_ID_TO_BLOCK
-    from .hopper_counter import DYES
-    wool = {f"minecraft:{dye}_wool" for dye in DYES}
-    carpets = {f"minecraft:{dye}_carpet" for dye in DYES}
+    wool, carpets = _wool_names()
     occludes = frozenset(s for s, (name, _) in STATE_ID_TO_BLOCK.items() if name in wool)
     return occludes, occludes | {s for s, (name, _) in STATE_ID_TO_BLOCK.items() if name in carpets}
 
@@ -143,10 +154,11 @@ def redstone_strength(distance: float, radius: int) -> int:
 # ----------------------------------------------------------------- emitting
 
 
-def post_block_events(server, events) -> None:
-    """Events of the redstone engines: (block pos, event, affected state or None)."""
+def post_block_events(server, events, actor=None) -> None:
+    """Events of the redstone engines: (block pos, event, affected state or None). ``actor`` is
+    (block pos, entity) while an entity uses a block: the events of that block are its own."""
     for pos, event, state in events:
-        post(server, event, _center(pos), state=state)
+        post(server, event, _center(pos), actor[1] if actor is not None and pos == actor[0] else None, state)
 
 
 def post_at_block(server, event: str, pos, entity=None, state: int | None = None) -> None:
@@ -175,14 +187,16 @@ def post(server, event: str, point, entity=None, state: int | None = None) -> No
 
 
 def _is_valid(event: str, entity, state) -> bool:
-    """VibrationSystem.User.isValidVibration"""
-    if event not in FREQUENCY:
+    """VibrationSystem.User.isValidVibration, for some kind of listener"""
+    if event not in FREQUENCY and event != CLICKING:
         return False
     if entity is not None:
         if getattr(entity, "gamemode", None) == "spectator":
             return False
         if getattr(entity, "sneaking", False) and event in IGNORE_SNEAKING:
             return False
+        if getattr(entity, "kind", None) == "item" and any(entity.item_name in names for names in _wool_names()):
+            return False                    # ItemEntity.dampensVibrations
     return state is None or state not in _wool_states()[1]
 
 
@@ -194,14 +208,26 @@ def _handle_event(server, pos, squared: int, event: str, point, entity, now: int
     name, props = _block(server, pos)
     radius = RADIUS.get(name)
     if radius is None or squared > radius * radius \
-            or not _can_receive(server, pos, name, props, event, _floor(point)) \
+            or not _can_receive(server, pos, name, props, event, _floor(point), entity) \
             or _is_occluded(server, point, pos):
         return
     _schedule(server, pos, event, point, entity, now)
 
 
-def _can_receive(server, pos, name: str, props: dict, event: str, source_block) -> bool:
-    """SculkSensorBlockEntity / CalibratedSculkSensorBlockEntity VibrationUser.canReceiveVibration"""
+def player_of(entity):
+    """SculkShriekerBlockEntity.tryGetPlayer: a player, or the one who threw an item."""
+    if entity is not None and getattr(entity, "kind", None) == "item":
+        entity = getattr(entity, "thrower", None)
+    return entity if entity is not None and hasattr(entity, "loaded_chunks") else None
+
+
+def _can_receive(server, pos, name: str, props: dict, event: str, source_block, entity=None) -> bool:
+    """canReceiveVibration of the VibrationUser of SculkSensorBlockEntity,
+    CalibratedSculkSensorBlockEntity and SculkShriekerBlockEntity"""
+    if name == SHRIEKER:
+        return event == CLICKING and props.get("shrieking") != "true" and player_of(entity) is not None
+    if event == CLICKING:
+        return False
     if name == CALIBRATED:
         # the signal at its back selects one frequency (0: every frequency)
         back = OPPOSITE[props["facing"]]
@@ -221,13 +247,25 @@ def _schedule(server, pos, event: str, point, entity, now: int) -> None:
 
 
 def step_on(server, entity, pos) -> None:
-    """SculkSensorBlock.stepOn: walking on a sensor always reaches it, sneaking or not."""
+    """SculkSensorBlock.stepOn: walking on a sensor always reaches it, sneaking or not.
+    SculkShriekerBlock.stepOn: a player sets it off without any sensor."""
     name, props = _block(server, pos)
-    if name not in RADIUS or not _can_receive(server, pos, name, props, "step", pos):
+    if name == SHRIEKER:
+        _shriek(server, pos, player_of(entity))
+        return
+    if name not in SENSORS or not _can_receive(server, pos, name, props, "step", pos):
         return
     data = _state_of(server).data.get(pos)
     if data is None or data.current is None:
         _schedule(server, pos, "step", (entity.x, entity.y, entity.z), entity, game_time(server))
+
+
+def _shriek(server, pos, player) -> bool:
+    from .sculk_shrieker import try_shriek
+    if player is None or not try_shriek(server, pos, player):
+        return False
+    _state_of(server).shrieks.append(pos)
+    return True
 
 
 # ---------------------------------------------------------------- movement
@@ -254,56 +292,127 @@ def _on_pos(server, x: float, y: float, z: float):
 
 
 def player_moved(server, conn) -> None:
-    """Entity.move of a player: hit_ground, step and swim, and Block.stepOn of a sensor.
-    Called with the new position after every movement packet."""
+    """Entity.move of a player, called with the new position after every movement packet."""
     if getattr(server, "world_storage", None) is None:
         return
-    x, y, z = conn.x, conn.y, conn.z
-    last = getattr(conn, "_vibration_pos", None)
-    conn._vibration_pos = (x, y, z)
-    if last is None or getattr(conn, "gamemode", "") == "spectator" \
-            or getattr(conn, "vehicle", None) is not None \
-            or math.dist(last, (x, y, z)) > TELEPORT_DISTANCE:
-        conn._vibration_fall = 0.0
+    if getattr(conn, "gamemode", "") == "spectator" or getattr(conn, "vehicle", None) is not None:
+        conn._vibration_pos, conn._vibration_fall = (conn.x, conn.y, conn.z), 0.0
         return
-    dx, dy, dz = x - last[0], y - last[1], z - last[2]
-    on_ground = bool(getattr(conn, "on_ground", False))
     flying = bool(getattr(conn, "flying", False))
-    landed = on_ground and getattr(conn, "_vibration_fall", 0.0) > 0.0
-    if not (dx or dy or dz or landed):
+    # Player.getMovementEmission: nothing while flying or sneaking on the ground
+    silent = flying or (getattr(conn, "on_ground", False) and getattr(conn, "sneaking", False))
+    if _moved(server, conn, not silent, True, flying) and conn.on_ground:
+        step_on(server, conn, _floor((conn.x, conn.y - 0.2, conn.z)))
+
+
+def entities_moved(server, entities) -> None:
+    """Entity.move of everything that is not a player, after the entities' tick."""
+    if getattr(server, "world_storage", None) is None or not _players(server):
         return
+    now = game_time(server)
+    for entity in entities:
+        if not entity.alive or entity.kind == "lightning_bolt":
+            continue
+        # Entity.getMovementEmission: items, orbs and TNT make no steps
+        _moved(server, entity, entity.kind in ("mob", "minecart"), False, False)
+        # ItemEntity.tick: an item that lies still only moves every 4 ticks
+        if entity.on_ground and (entity.kind != "item" or (entity.age_ticks + entity.entity_id) % 4 == 0
+                                 or entity.vx ** 2 + entity.vz ** 2 > 1.0e-5):
+            under = _floor((entity.x, entity.y - 0.2, entity.z))
+            if _INDEX.positions(server, under[0] >> 4, under[2] >> 4, now):
+                step_on(server, entity, under)
+
+
+def _moved(server, entity, emits: bool, climbs: bool, flying: bool) -> bool:
+    """Entity.move and updateInWaterState: splash, hit_ground, step and swim. False when it did not
+    move at all. ``emits``: whether its movement makes steps."""
+    x, y, z = entity.x, entity.y, entity.z
+    last = getattr(entity, "_vibration_pos", None)
+    entity._vibration_pos = (x, y, z)
+    if last is None or math.dist(last, (x, y, z)) > TELEPORT_DISTANCE:
+        entity._vibration_fall = 0.0
+        if last is None:
+            entity._vibration_wet = _in_water(server, x, y, z)
+        return False
+    dx, dy, dz = x - last[0], y - last[1], z - last[2]
+    on_ground = bool(getattr(entity, "on_ground", False))
+    fall = getattr(entity, "_vibration_fall", 0.0)
+    landed = on_ground and fall > 0.0
+    if not (dx or dy or dz or landed):
+        return False
 
     from .editing import get_world_block
-    from .random_ticks import _has_fluid
-    feet = get_world_block(server, *_floor((x, y, z)))
-    in_water = bool(feet) and _has_fluid(feet) and _block(server, _floor((x, y, z)))[0] != "minecraft:lava"
-    on_pos = _on_pos(server, x, y, z)
-    on_state = get_world_block(server, *on_pos) or 0
-    climbing = _block(server, on_pos)[0] in _CLIMBABLE
+    in_water = _in_water(server, x, y, z)
+    if in_water and not getattr(entity, "_vibration_wet", True):
+        post(server, "splash", (x, y, z), entity)
+    entity._vibration_wet = in_water
+
+    distance = getattr(entity, "_vibration_move", 0.0) + math.sqrt(dx * dx + dz * dz) * 0.6
+    on_state, climbing = 0, False
+    if climbs or landed or (emits and distance > getattr(entity, "_vibration_next", 1.0)):
+        on_pos = _on_pos(server, x, y, z)
+        on_state = get_world_block(server, *on_pos) or 0
+        climbing = climbs and _block(server, on_pos)[0] in _CLIMBABLE
 
     # Entity.checkFallDamage: the move that lands does not add to the fall distance
     if landed:
-        post(server, "hit_ground", (x, y, z), conn, on_state)
+        post(server, "hit_ground", (x, y, z), entity, on_state)
     if on_ground or in_water or climbing or flying:
-        conn._vibration_fall = 0.0
+        entity._vibration_fall = 0.0
     elif dy < 0:
-        conn._vibration_fall = getattr(conn, "_vibration_fall", 0.0) - dy
+        entity._vibration_fall = fall - dy
 
-    if on_ground:
-        step_on(server, conn, _floor((x, y - 0.2, z)))
-    # Player.getMovementEmission: nothing while flying or sneaking on the ground
-    if flying or (on_ground and getattr(conn, "sneaking", False)):
-        return
-    distance = math.sqrt(dx * dx + dz * dz + (dy * dy if climbing else 0.0))
-    conn._vibration_move = getattr(conn, "_vibration_move", 0.0) + distance * 0.6
-    if conn._vibration_move <= getattr(conn, "_vibration_next", 1.0) or on_state == 0:
-        return
+    if not emits:
+        return True
+    if climbing:
+        distance = getattr(entity, "_vibration_move", 0.0) + math.sqrt(dx * dx + dy * dy + dz * dz) * 0.6
+    entity._vibration_move = distance
+    if distance <= getattr(entity, "_vibration_next", 1.0) or on_state == 0:
+        return True
     if on_ground or climbing:
-        conn._vibration_next = int(conn._vibration_move) + 1        # Entity.nextStep
-        post(server, "step", (x, y, z), conn, on_state)
+        entity._vibration_next = int(distance) + 1        # Entity.nextStep
+        post(server, "step", (x, y, z), entity, on_state)
     elif in_water:
-        conn._vibration_next = int(conn._vibration_move) + 1
-        post(server, "swim", (x, y, z), conn)
+        entity._vibration_next = int(distance) + 1
+        post(server, "swim", (x, y, z), entity)
+    return True
+
+
+def _in_water(server, x: float, y: float, z: float) -> bool:
+    from .editing import get_world_block
+    from .random_ticks import _has_fluid
+    feet = get_world_block(server, *_floor((x, y, z)))
+    return bool(feet) and _has_fluid(feet) and _block(server, _floor((x, y, z)))[0] != "minecraft:lava"
+
+
+# --------------------------------------------------------------- equipment
+
+_ARMOR_AND_OFFHAND = (36, 37, 38, 39, 40)
+
+
+def equipment(conn, slots=_ARMOR_AND_OFFHAND) -> dict:
+    """Copies of a player's worn items, for post_equipment."""
+    inventory = getattr(conn, "inventory_obj", None)
+    if inventory is None:
+        return {}
+    items = {slot: inventory.get_slot(slot) for slot in slots}
+    return {slot: None if item is None or item.is_empty else item.copy() for slot, item in items.items()}
+
+
+def post_equipment(server, conn, before: dict) -> None:
+    """LivingEntity.onEquipItem for every slot that now holds a different item."""
+    for slot, item in equipment(conn, tuple(before)).items():
+        old = before[slot]
+        if (item is None and old is None) or (item is not None and old is not None and item.can_stack_with(old)):
+            continue
+        event = "equip" if item is not None and _is_equipable(item.item_id) else "unequip"
+        post(server, event, (conn.x, conn.y, conn.z), conn)
+
+
+def _is_equipable(item_id: str) -> bool:
+    """Equipable.get: armor, elytra, shields, heads and the carved pumpkin"""
+    return item_id.endswith(("_helmet", "_chestplate", "_leggings", "_boots", "_armor", "_skull", "_head")) \
+        or item_id in ("minecraft:elytra", "minecraft:shield", "minecraft:carved_pumpkin")
 
 
 # ---------------------------------------------------------------- occlusion
@@ -362,7 +471,7 @@ def traverse_blocks(start, end):
 
 
 def tick_sensors(server) -> bool:
-    """VibrationSystem.Ticker.tick of every sensor with a vibration. True if one was activated."""
+    """VibrationSystem.Ticker.tick of every listener with a vibration. True if one was activated."""
     state = server.__dict__.get("_vibrations")
     if state is None or not state.data:
         return False
@@ -394,7 +503,9 @@ def tick_sensors(server) -> bool:
 
 
 def _receive(server, pos, name: str, vibration: Vibration) -> bool:
-    """VibrationUser.onReceiveVibration, then SculkSensorBlock.tryResonateVibration"""
+    """VibrationUser.onReceiveVibration; for a sensor then SculkSensorBlock.tryResonateVibration"""
+    if name == SHRIEKER:
+        return _shriek(server, pos, player_of(vibration.entity))
     engine = getattr(server, "redstone_engine", None)
     if engine is None:
         return False
@@ -408,6 +519,7 @@ def _receive(server, pos, name: str, vibration: Vibration) -> bool:
             post_at_block(server, f"resonate_{frequency}", beside, vibration.entity)
             _state_of(server).sounds.append((beside, "minecraft:block.amethyst_block.resonate",
                                              2.0 ** ((RESONANCE_NOTES[frequency] - 12) / 12.0)))
+    post_at_block(server, CLICKING, pos, vibration.entity)
     return True
 
 
@@ -425,6 +537,12 @@ async def tick(server) -> None:
         await server.flush_redstone_output()
     for pos, sound, pitch in sounds:
         await server.play_sound(pos, sound, 1.0, pitch)
+    shrieks, state.shrieks = state.shrieks, []
+    if shrieks:
+        from handlers.play.blocks import _broadcast_world_event
+        from .sculk_shrieker import LEVEL_EVENT_SHRIEK
+        for pos in shrieks:
+            await _broadcast_world_event(server, LEVEL_EVENT_SHRIEK, *pos)
 
 
 def particle_payload(source, pos, ticks: int) -> bytes:

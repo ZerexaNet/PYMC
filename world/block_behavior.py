@@ -1544,6 +1544,8 @@ class ComposterBehavior(BlockBehavior):
         if new_state != state:
             set_world_block(server, x, y, z, new_state)        # the redstone engine schedules 7 -> 8
             await _broadcast_block_change(server, x, y, z, new_state)
+            from world.vibrations import post_at_block
+            post_at_block(server, "block_change", (x, y, z), conn, new_state)
         if sound and hasattr(server, "play_sound"):
             await server.play_sound((x, y, z), sound)
         return True
@@ -1803,11 +1805,14 @@ class CakeBehavior(BlockBehavior):
             from handlers.play.join import _send_update_health
             await _send_update_health(conn)
 
+        from world.vibrations import post_at_block
+        post_at_block(server, "eat", (x, y, z), conn)
         if new_bites >= 7:
             # All slices consumed - remove cake
             from world.blocks import AIR
             set_world_block(server, x, y, z, AIR)
             await _broadcast_block_change(server, x, y, z, AIR)
+            post_at_block(server, "block_destroy", (x, y, z), conn)
         else:
             # Update bite count
             new_props = dict(props)
@@ -1857,7 +1862,7 @@ class TNTBehavior(BlockBehavior):
             return False
 
         # Ignite TNT
-        await TNTBehavior._ignite(server, x, y, z)
+        await TNTBehavior._ignite(server, x, y, z, conn)
 
         # Damage flint and steel
         held.damage += 1
@@ -1872,7 +1877,7 @@ class TNTBehavior(BlockBehavior):
         await TNTBehavior._ignite(server, x, y, z)
 
     @staticmethod
-    async def _ignite(server, x: int, y: int, z: int):
+    async def _ignite(server, x: int, y: int, z: int, igniter=None):
         """Ignite TNT - replace with air and simulate explosion."""
         from world.editing import set_world_block
         from handlers.play.blocks import _broadcast_block_change
@@ -1883,7 +1888,7 @@ class TNTBehavior(BlockBehavior):
         await _broadcast_block_change(server, x, y, z, AIR)
         server.entity_manager.create_tnt(x + 0.5, y, z + 0.5)
         from world.vibrations import post_at_block
-        post_at_block(server, "prime_fuse", (x, y, z))
+        post_at_block(server, "prime_fuse", (x, y, z), igniter)
 
     @staticmethod
     def is_interactive() -> bool:

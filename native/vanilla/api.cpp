@@ -35,7 +35,7 @@ static std::recursive_mutex M;
 
 static Pos P(int x, int y, int z) { return Pos{x, y, z}; }
 
-VRS_API int vrs_version() { return 14; }
+VRS_API int vrs_version() { return 15; }
 
 // Light: opacity/emission tables by state id (set once), then one call per chunk.
 VRS_API void vrs_light_set_tables(const uint8_t* opacity, const uint8_t* emission, int n) {
@@ -290,6 +290,18 @@ VRS_API int vrs_lightning_strike(int x, int y, int z) {
         int st = G->raw(pos);
         if (st >= 0) G->beh(st).lightning_strike(*G, st, pos);
     });
+}
+
+// SculkShriekerBlockEntity.shriek: 1 when the shrieker was silent and shrieks now
+VRS_API int vrs_shriek(int x, int y, int z) {
+    LOCK;
+    int done = 0;
+    guarded([&] {
+        Pos pos = P(x, y, z);
+        int st = G->raw(pos);
+        if (st >= 0 && G->beh(st).shriek(*G, st, pos)) done = 1;
+    }, P(x, y, z));
+    return done;
 }
 
 // SculkSensorBlock.activate: 1 when the sensor was inactive and is now active

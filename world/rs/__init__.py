@@ -67,17 +67,20 @@ class RedstoneEngine:
     ERROR_LOG_INTERVAL = 1.0        # seconds; a failing clock must not flood the log
     _errors_logged = 0
     _next_error_log = 0.0
+    _actor = None                   # (block pos, entity) while an entity uses that block: its game events
 
     @contextmanager
-    def _step(self, pos=None):
-        """One call into the engine. An exception ends its update chain (see Level._skip_failed):
+    def _step(self, pos=None, entity=None):
+        """One call into the engine, started by ``entity`` at ``pos``. An exception ends its update chain (see Level._skip_failed):
         it is logged, the blocks already set stay, and the server goes on."""
+        self._actor = (pos, entity)
         try:
             yield
         except Exception as error:
             self.level.update_failed(pos, error)
         finally:
             self._finish_step()
+            self._actor = None
 
     @property
     def update_errors(self) -> int:
@@ -118,7 +121,7 @@ class RedstoneEngine:
         if level.game_events:
             from .. import vibrations
             events, level.game_events = level.game_events, []
-            vibrations.post_block_events(self.server, events)
+            vibrations.post_block_events(self.server, events, self._actor)
 
     # ------------------------------------------------------ external changes
 
@@ -180,7 +183,7 @@ class RedstoneEngine:
         if name == "minecraft:redstone_wire" and _holds_placeable_item(player):
             return False
         handled = True      # also after an error: the click is over
-        with self._step(pos):
+        with self._step(pos, player):
             handled = registry().get(name).use(level, state, pos, player)
         return handled
 
@@ -206,12 +209,24 @@ class RedstoneEngine:
             done = activate is not None and activate(level, state, pos, int(power), int(frequency))
         return bool(done)
 
+    def on_shriek(self, x: int, y: int, z: int) -> bool:
+        """SculkShriekerBlockEntity.shriek. False when it already shrieks."""
+        level = self.level
+        pos = (int(x), int(y), int(z))
+        level._chunks.clear()
+        state = level.raw(pos)
+        shriek = getattr(registry().get(name_of(state)), "shriek", None) if state is not None else None
+        done = False
+        with self._step(pos):
+            done = shriek is not None and shriek(level, state, pos)
+        return bool(done)
+
     def signal_at(self, x: int, y: int, z: int, direction: str) -> int:
         """Level.getSignal(pos, direction)"""
         self.level._chunks.clear()
         return self.level.get_signal((int(x), int(y), int(z)), direction)
 
-    def on_entity_move(self, x: int, y: int, z: int):
+    def on_entity_move(self, x: int, y: int, z: int, entity=None):
         """An entity is inside the block at (x, y, z): pressure plates."""
         level = self.level
         pos = (int(x), int(y), int(z))
@@ -221,7 +236,7 @@ class RedstoneEngine:
         behaviour = registry().get(name_of(state))
         inside = getattr(behaviour, "entity_inside", None)
         if inside is not None:
-            with self._step(pos):
+            with self._step(pos, entity):
                 inside(level, state, pos)
 
     def on_projectile_hit(self, x: int, y: int, z: int):

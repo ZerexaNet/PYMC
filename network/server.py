@@ -377,6 +377,9 @@ class MinecraftServer:
             "selected_slot": int(getattr(conn, "selected_hotbar_slot", 0)),
             "personal_spawn": list(conn.personal_spawn) if conn.personal_spawn is not None else None,
         }
+        tracker = getattr(conn, "warden_spawn_tracker", None)
+        if tracker is not None:
+            player_data["warden_spawn_tracker"] = tracker.to_list()
 
         # 保存物品栏数据
         if hasattr(conn, 'inventory_obj') and conn.inventory_obj is not None:
@@ -1199,7 +1202,9 @@ class MinecraftServer:
         from world.daylight_detector import tick as tick_daylight_detectors
         await tick_daylight_detectors(self, tick_count)
 
-        # Sculk sensors: travelling vibrations (VibrationSystem.Ticker, every game tick)
+        from world.sculk_shrieker import tick_trackers
+        tick_trackers(self)
+        # Sculk sensors and shriekers: travelling vibrations (VibrationSystem.Ticker, every game tick)
         from world.vibrations import tick as tick_vibrations
         await tick_vibrations(self)
 
@@ -1370,6 +1375,9 @@ class MinecraftServer:
                 view = container_view(*open_pos)
                 if view is not None and pos in getattr(view, "positions", (open_pos,)):
                     await _sync_open_container(player, player._open_window_id)
+        elif kind == "shrieker_respond":
+            from world.sculk_shrieker import respond
+            await respond(self, payload["pos"], payload["can_summon"])
         elif kind == "craft":
             from world.crafter import craft
             await craft(self, payload["pos"])
@@ -1389,7 +1397,7 @@ class MinecraftServer:
         for player in self.get_online_players():
             if player.protocol_version != 767:
                 continue
-            if (player.x - x) ** 2 + (player.y - y) ** 2 + (player.z - z) ** 2 > 48 * 48:
+            if (player.x - x) ** 2 + (player.y - y) ** 2 + (player.z - z) ** 2 > max(48.0, 16.0 * volume) ** 2:
                 continue
             pid = get_clientbound_packet(player.protocol_version, "sound_effect")
             if pid is not None:

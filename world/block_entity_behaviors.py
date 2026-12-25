@@ -11,7 +11,7 @@ import random
 import re
 
 from .block_entities import (broadcast_block_entity, ensure, sign_has_message, sign_side)
-from .simple_interactions import (_Use, _consume, _held, _name_props, _set, _sound, _state, _sync, _with)
+from .simple_interactions import (_Use, _consume, _event, _held, _name_props, _set, _sound, _state, _sync, _with)
 
 _SIGN_APPLICATORS = {"minecraft:glow_ink_sac", "minecraft:ink_sac", "minecraft:honeycomb"}
 _DYES = ("white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan",
@@ -146,6 +146,7 @@ class Sign(_Use):
                 and not sign.extra.get("waxed") and not _editor_blocks(server, conn, sign):
             if await _apply_to_sign(conn, server, pos, sign, held.item_id, front):
                 await broadcast_block_entity(server, pos)
+                _event(server, "block_change", pos, conn, state)
                 await _consume(conn)
                 return True
         # useWithoutItem
@@ -250,7 +251,9 @@ class ChiseledBookshelf(_Use):
             book = _take_one(conn, held)
             shelf.items[slot] = book
             await _consume(conn)
-            await _set(server, x, y, z, _with(state, **{f"slot_{slot}_occupied": "true"}))
+            filled = _with(state, **{f"slot_{slot}_occupied": "true"})
+            await _set(server, x, y, z, filled)
+            _event(server, "block_change", (x, y, z), None, filled)   # ChiseledBookShelfBlockEntity.updateState
             enchanted = book.item_id == "minecraft:enchanted_book"
             await _sound(server, (x, y, z), "block.chiseled_bookshelf.insert" + (".enchanted" if enchanted else ""))
             return True
@@ -258,11 +261,14 @@ class ChiseledBookshelf(_Use):
             return True                                     # CONSUME
         book = shelf.items[slot]
         shelf.items[slot] = None
-        await _set(server, x, y, z, _with(state, **{f"slot_{slot}_occupied": "false"}))
+        emptied = _with(state, **{f"slot_{slot}_occupied": "false"})
+        await _set(server, x, y, z, emptied)
+        _event(server, "block_change", (x, y, z), None, emptied)
         if book is not None and not book.is_empty:
             enchanted = book.item_id == "minecraft:enchanted_book"
             await _sound(server, (x, y, z), "block.chiseled_bookshelf.pickup" + (".enchanted" if enchanted else ""))
             await _add_or_drop(conn, server, book)
+        _event(server, "block_change", (x, y, z), conn)
         return True
 
 
@@ -286,9 +292,11 @@ class DecoratedPot(_Use):
             await _sound(server, (x, y, z), "block.decorated_pot.insert", 1.0,
                          0.7 + 0.5 * inside.count / inside.max_stack_size)
             await broadcast_block_entity(server, (x, y, z))
+            _event(server, "block_change", (x, y, z), conn)
             return True
         await _sound(server, (x, y, z), "block.decorated_pot.insert_fail")
         await self._wobble(server, (x, y, z), 1)            # WobbleStyle.NEGATIVE
+        _event(server, "block_change", (x, y, z), conn)
         return True
 
     @staticmethod
@@ -320,7 +328,9 @@ class Jukebox(_Use):
         if props.get("has_record") == "true":
             disc = box.items[0]
             box.items[0] = None
-            await _set(server, x, y, z, _with(state, has_record="false"))
+            stopped = _with(state, has_record="false")
+            await _set(server, x, y, z, stopped)
+            _event(server, "block_change", (x, y, z), None, stopped)  # notifyItemChangedInJukebox
             await _broadcast_world_event(server, 1011, x, y, z)      # JukeboxSongPlayer.stop
             if disc is not None and not disc.is_empty:
                 entity = server.entity_manager.create_item(
@@ -336,7 +346,10 @@ class Jukebox(_Use):
             return False
         box.items[0] = _take_one(conn, held)
         await _consume(conn)
-        await _set(server, x, y, z, _with(state, has_record="true"))
+        playing = _with(state, has_record="true")
+        await _set(server, x, y, z, playing)
+        _event(server, "block_change", (x, y, z), None, playing)      # notifyItemChangedInJukebox
+        _event(server, "block_change", (x, y, z), conn, state)        # tryInsertIntoJukebox
         from protocol.gamedata import registry_index
         await _broadcast_world_event(server, 1010, x, y, z, registry_index("minecraft:jukebox_song")[song])
         return True
@@ -413,6 +426,7 @@ class Campfire(_Use):
         totals[slot] = recipe[1]
         times[slot] = 0
         fire.items[slot] = _take_one(conn, held)
+        _event(server, "block_change", (x, y, z), conn, state)
         await _consume(conn)
         await broadcast_block_entity(server, (x, y, z))
         return True
@@ -452,6 +466,7 @@ async def tick_campfire(server, pos, fire) -> None:
         entity.vy = 0.2
         from handlers.play.entities import broadcast_entity_spawn
         await broadcast_entity_spawn(server, entity)
+        _event(server, "block_change", pos, None, state)
     if changed:
         await broadcast_block_entity(server, pos)
 
