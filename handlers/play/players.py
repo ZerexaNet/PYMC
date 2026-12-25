@@ -99,6 +99,7 @@ def build_player_metadata_payload(player: Connection) -> bytes:
     构建 Set Entity Data 负载:
       index 0  状态标志 (着火/潜行/疾跑)
       index 6  姿势 (站立/潜行)
+      index 8  正在使用物品 (进食/喝)
       index 17 皮肤层 (来自客户端设置, 披风/帽子/袖子等)
     """
     payload = bytearray()
@@ -110,6 +111,10 @@ def build_player_metadata_payload(player: Connection) -> bytes:
     payload.extend(write_varint(METADATA_TYPE_POSE))
     payload.extend(write_varint(
         POSE_SNEAKING if getattr(player, "sneaking", False) else POSE_STANDING))
+    from handlers.play.item_use import LIVING_FLAGS_INDEX, living_flags
+    payload.extend(write_ubyte(LIVING_FLAGS_INDEX))
+    payload.extend(write_varint(METADATA_TYPE_BYTE))
+    payload.extend(write_ubyte(living_flags(player)))
     payload.extend(write_ubyte(SKIN_PARTS_INDEX))
     payload.extend(write_varint(METADATA_TYPE_BYTE))
     payload.extend(write_ubyte(getattr(player, "skin_parts", SKIN_PARTS_ALL) & 0x7F))

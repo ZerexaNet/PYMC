@@ -224,7 +224,7 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
     """处理挖方块。集成物品栏和方块行为系统。"""
     from handlers.play.entities import broadcast_entity_spawn
     from world.block_behavior import (
-        get_block_drops, get_block_hardness, container_manager,
+        can_harvest_block, get_block_drops, get_block_hardness, container_manager,
     )
     from world.chunk_io import STATE_ID_TO_BLOCK
 
@@ -239,8 +239,11 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
     if status in (3, 4):
         _drop_held_item(conn, server, whole_stack=(status == 3))
         return
-    if status == 6:
-        await _swap_hands(conn, server)
+    if status in (5, 6):
+        from handlers.play.item_use import stop
+        stop(conn)
+        if status == 6:
+            await _swap_hands(conn, server)
         return
     if status not in (0, 2):
         if status == 1:
@@ -352,6 +355,9 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
         inv = getattr(conn, 'inventory_obj', None)
         if inv is not None:
             tool_item = inv.get_held_item_from_slot(conn.selected_hotbar_slot)
+        if can_harvest_block(block_name, tool_item):            # Block.playerDestroy
+            from world.food import EXHAUSTION_MINE, add_exhaustion
+            add_exhaustion(conn, EXHAUSTION_MINE)
 
         # Vanilla block loot table (uses the broken block's state, e.g. crop age)
         from world.chunk_io import STATE_ID_TO_BLOCK

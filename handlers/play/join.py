@@ -66,6 +66,8 @@ def _restore_player_state(conn: Connection, server, player_state: dict | None):
         conn.health = float(player_state.get("health", conn.health))
         conn.food = int(player_state.get("food", conn.food))
         conn.saturation = float(player_state.get("saturation", conn.saturation))
+        conn.exhaustion = float(player_state.get("exhaustion", 0.0))
+        conn.food_tick_timer = int(player_state.get("food_tick_timer", 0))
         conn.experience_total = int(player_state.get("experience_total", conn.experience_total))
         conn.experience_level = int(player_state.get("experience_level", conn.experience_level))
         conn.experience_progress = float(player_state.get("experience_progress", conn.experience_progress))
@@ -91,6 +93,7 @@ def _restore_player_state(conn: Connection, server, player_state: dict | None):
         if conn.health <= 0:
             # 死亡状态下退出的玩家: 重新进入时在出生点满血复活
             conn.health, conn.food, conn.saturation = 20.0, 20, 5.0
+            conn.exhaustion, conn.food_tick_timer = 0.0, 0
             player_state.pop("x", None)
     else:
         conn.gamemode = default_mode
@@ -618,6 +621,21 @@ async def _broadcast_damage_event(conn: Connection, server, damage_type: str):
             await other.send_packet(pid, data)
 
 
+def after_resistance(conn: Connection, amount: float, damage_type: str) -> float:
+    """The fire resistance check of LivingEntity.hurt and the resistance part of getDamageAfterMagicAbsorb."""
+    from world.food import damage_tag
+    effects = getattr(conn, "effects", None)
+    if not effects:
+        return amount
+    if "fire_resistance" in effects and damage_type in damage_tag("is_fire"):
+        return 0.0
+    resistance = effects.get("resistance")
+    if (resistance is None or damage_type in damage_tag("bypasses_resistance")
+            or damage_type in damage_tag("bypasses_effects")):
+        return amount
+    return max(0.0, amount * (25 - (resistance.amplifier + 1) * 5) / 25.0)
+
+
 async def _damage_player(conn: Connection, amount: float, reason: str, server):
     """对玩家造成伤害; 生命值归零时进入死亡流程 (死亡界面 + 死亡消息)。"""
     if not conn.alive:
@@ -655,6 +673,7 @@ async def _damage_player(conn: Connection, amount: float, reason: str, server):
         amount = final_player_damage(amount, reason, armor_items, difficulty, from_mob,
                                      projectile=damage_type == "minecraft:arrow",
                                      explosion=reason == "爆炸")
+        amount = after_resistance(conn, amount, damage_type)
         amount, last_hurt, reset = damage_after_invulnerability(
             amount, conn.damage_cooldown_ticks, getattr(conn, "last_hurt_amount", 0.0))
         if amount <= 0:
@@ -662,7 +681,15 @@ async def _damage_player(conn: Connection, amount: float, reason: str, server):
         conn.last_hurt_amount = last_hurt
         if reset:
             conn.damage_cooldown_ticks = 20
-    conn.health = max(0.0, conn.health - amount)
+    absorbed = min(getattr(conn, "absorption", 0.0), amount)
+    if absorbed > 0:
+        conn.absorption -= absorbed
+        from handlers.play.item_use import send_absorption
+        await send_absorption(conn)
+    if amount > absorbed:
+        from world.food import add_exhaustion, damage_exhaustion
+        add_exhaustion(conn, damage_exhaustion(damage_type))
+    conn.health = max(0.0, conn.health - (amount - absorbed))
     conn.last_damage_reason = reason
     await _send_update_health(conn)
     await _broadcast_damage_event(conn, server, damage_type)
@@ -686,6 +713,8 @@ async def _kill_player(conn: Connection, server, death_message):
     post(server, "entity_die", (conn.x, conn.y, conn.z), conn)
     from handlers.play.effects import clear_effects
     await clear_effects(conn)   # 死亡清除全部药水效果 (原版)
+    from handlers.play.item_use import stop as stop_using
+    stop_using(conn)
 
     if not server.gamerules.get("keepInventory", False):
         await _drop_player_inventory(conn, server)
@@ -767,6 +796,7 @@ async def respawn_player(conn: Connection, server):
     conn.health = 20.0
     conn.food = 20
     conn.saturation = 5.0
+    conn.exhaustion, conn.food_tick_timer = 0.0, 0
     conn.air_supply = 300
     conn.fire_ticks = 0
     conn.freeze_ticks = 0
@@ -851,6 +881,9 @@ async def _update_player_motion_state(conn: Connection, new_y: float, new_on_gro
 
     if previous_on_ground and not new_on_ground:
         conn.fall_start_y = previous_y
+        if new_y > previous_y:                  # ServerGamePacketListenerImpl.handleMovePlayer
+            from world.food import jumped
+            jumped(conn)
     if getattr(conn, "flying", False):          # resetFallDistance
         conn.fall_start_y = new_y
 
@@ -878,9 +911,12 @@ def _get_block_at(server, world_x: int, world_y: int, world_z: int) -> int | Non
 
 
 async def _tick_damage_effects(conn: Connection, server, tick_count: int):
-    """结算基础环境伤害与简化生存回复。"""
+    """结算进食、药水效果、环境伤害和饥饿。"""
     from handlers.play.effects import tick_effects
+    from handlers.play.item_use import send_absorption, tick as tick_item_use
+    await tick_item_use(conn, server)
     await tick_effects(conn, server)
+    await send_absorption(conn)
     if not conn.alive or conn.gamemode in {"creative", "spectator"}:
         conn.air_supply = 300
         conn.fire_ticks = 0
@@ -959,17 +995,15 @@ async def _tick_damage_effects(conn: Connection, server, tick_count: int):
     else:
         conn.freeze_ticks = max(0, conn.freeze_ticks - 4)
 
-    if conn.food <= 0:
-        if tick_count % 80 == 0 and conn.health > 1.0:
-            await _damage_player(conn, 1.0, "饥饿", server)
-    elif (
-        server.gamerules.get("naturalRegeneration", True)
-        and conn.health < 20.0
-        and conn.food >= 18
-        and tick_count % 80 == 0
-    ):
-        conn.health = min(20.0, conn.health + 1.0)
+    if getattr(conn, "_dead", False):
+        return
+    from world.food import tick as tick_food
+    before = conn.health, conn.food, conn.saturation == 0
+    starvation = tick_food(conn, server)
+    if (conn.health, conn.food, conn.saturation == 0) != before:
         await _send_update_health(conn)
+    if starvation:
+        await _damage_player(conn, starvation, "饥饿", server)
 
 
 async def _broadcast_player_join(conn: Connection, server):

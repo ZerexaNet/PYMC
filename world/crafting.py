@@ -1820,9 +1820,23 @@ class VanillaRecipeBook:
 vanilla_recipes = VanillaRecipeBook()
 
 
+def crafted_nbt(items: list[str], result: str) -> dict | None:
+    """What a special recipe writes on its result: the effect of a suspicious stew."""
+    if result != "minecraft:suspicious_stew":
+        return None
+    from .food import stew_result
+    effect = stew_result(items)
+    return {"suspicious_stew_effects": [{"id": effect[0], "duration": effect[1]}]} if effect else None
+
+
 def match_crafting_grid(items: list[str], width: int):
     """(result_item, count) for a crafting grid, vanilla recipes first."""
     if vanilla_recipes.loaded:
-        return vanilla_recipes.match(items, width)
+        found = vanilla_recipes.match(items, width)
+        if found is None:
+            from .food import stew_result
+            if stew_result(items) is not None:
+                return "minecraft:suspicious_stew", 1
+        return found
     rows = [list(items[r * width:(r + 1) * width]) for r in range(len(items) // width)]
     return crafting_system.check_crafting(rows)

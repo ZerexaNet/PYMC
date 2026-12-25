@@ -10,7 +10,7 @@ Window slot layouts (vanilla):
 
 from __future__ import annotations
 
-from .crafting import CRAFTING_REMAINDERS, match_crafting_grid
+from .crafting import CRAFTING_REMAINDERS, crafted_nbt, match_crafting_grid
 from .inventory import ItemStack
 
 PLAYER_GRID = (41, 42, 43, 44)
@@ -55,7 +55,7 @@ def current_result(conn, window_id: int) -> ItemStack | None:
     if found is None:
         return None
     item_id, count = found
-    return ItemStack(item_id, int(count))
+    return ItemStack(item_id, int(count), nbt=crafted_nbt(names, item_id))
 
 
 def refresh_result(conn, window_id: int) -> ItemStack | None:

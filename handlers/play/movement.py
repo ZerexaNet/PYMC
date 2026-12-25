@@ -80,10 +80,13 @@ async def _handle_player_position(conn: Connection, payload: bytes, server):
 
     from handlers.play.join import _update_player_motion_state
     await _update_player_motion_state(conn, y, on_ground, server)
+    old = conn.x, conn.y, conn.z
     conn.x = x
     conn.y = y
     conn.z = z
     conn.on_ground = on_ground
+    from world.food import moved
+    moved(conn, server, old)
     from handlers.play.chunks import _schedule_chunk_stream_update
     _schedule_chunk_stream_update(conn, server)
     from handlers.play.players import relay_player_movement
@@ -106,12 +109,15 @@ async def _handle_player_position_rotation(conn: Connection, payload: bytes,
 
     from handlers.play.join import _update_player_motion_state
     await _update_player_motion_state(conn, y, on_ground, server)
+    old = conn.x, conn.y, conn.z
     conn.x = x
     conn.y = y
     conn.z = z
     conn.yaw = yaw
     conn.pitch = pitch
     conn.on_ground = on_ground
+    from world.food import moved
+    moved(conn, server, old)
     from handlers.play.chunks import _schedule_chunk_stream_update
     _schedule_chunk_stream_update(conn, server)
     from handlers.play.players import relay_player_movement
@@ -154,6 +160,10 @@ def _handle_held_item_slot(conn: Connection, payload: bytes):
         return
     slot = struct.unpack_from(">h", payload, 0)[0]
     if 0 <= slot < 9:
+        using = getattr(conn, "using", None)
+        if using is not None and using.hand == 0 and slot != conn.selected_hotbar_slot:
+            from handlers.play.item_use import stop
+            stop(conn)
         conn.selected_hotbar_slot = slot
 
 

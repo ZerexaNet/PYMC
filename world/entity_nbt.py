@@ -97,7 +97,8 @@ def save(entity) -> dict:
 def save_player(conn) -> dict:
     from .storage import player_state_to_nbt
     state = {key: getattr(conn, key) for key in (
-        "username", "x", "y", "z", "yaw", "pitch", "health", "food", "saturation", "experience_total",
+        "username", "x", "y", "z", "yaw", "pitch", "health", "food", "saturation", "exhaustion",
+        "food_tick_timer", "absorption", "experience_total",
         "experience_level", "experience_progress", "gamemode", "on_ground", "air_supply", "fire_ticks", "freeze_ticks",
         "personal_spawn") if hasattr(conn, key)}
     state["selected_slot"] = conn.selected_hotbar_slot

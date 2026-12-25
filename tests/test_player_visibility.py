@@ -75,11 +75,12 @@ class SpawnPayloadTests(unittest.TestCase):
         payload = build_player_metadata_payload(player)
         eid, offset = read_varint(payload, 0)
         self.assertEqual(eid, 42)
-        # index 0: entity flags (Byte), index 6: pose (type 21), index 17: skin parts
+        # index 0: entity flags (Byte), index 6: pose (type 21), index 8: using an item, index 17: skin parts
         self.assertEqual(payload[offset:offset + 3], bytes([0, 0, 0]))
         self.assertEqual(payload[offset + 3:offset + 6], bytes([6, 21, 0]))
-        self.assertEqual(payload[offset + 6:offset + 9], bytes([17, 0, 0x7F]))
-        self.assertEqual(payload[offset + 9], 0xFF)
+        self.assertEqual(payload[offset + 6:offset + 9], bytes([8, 0, 0]))
+        self.assertEqual(payload[offset + 9:offset + 12], bytes([17, 0, 0x7F]))
+        self.assertEqual(payload[offset + 12], 0xFF)
 
     def test_sneaking_sets_flag_and_pose(self):
         player = FakeConn("Alex", 42)

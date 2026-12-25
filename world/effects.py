@@ -112,8 +112,12 @@ class EffectContainer:
         current = self._effects.get(instance.effect)
         if current is None:
             self._effects[instance.effect] = instance
-            return True
-        return self._merge(current, instance)
+            changed = True
+        else:
+            changed = self._merge(current, instance)
+        if instance.effect == "absorption" and target is not None:      # AbsorptionMobEffect.onEffectStarted
+            target.absorption = max(getattr(target, "absorption", 0.0), 4.0 * (instance.amplifier + 1))
+        return changed
 
     def _merge(self, current: EffectInstance, new: EffectInstance) -> bool:
         """MobEffectInstance.update：返回当前生效效果是否被替换/刷新。"""
@@ -163,7 +167,10 @@ class EffectContainer:
         """
         ended = []
         for effect, inst in list(self._effects.items()):
-            _tick_effect(inst, target)
+            if not _tick_effect(inst, target):
+                del self._effects[effect]
+                ended.append(effect)
+                continue
             if inst.infinite:
                 continue
             inst.duration -= 1
@@ -234,8 +241,8 @@ def _damage(target, amount: float) -> None:
     target.health = max(0.0, target.health - amount)
 
 
-def _tick_effect(inst: EffectInstance, target) -> None:
-    """周期结算（原版 MobEffect.applyEffectTick 的触发间隔）。"""
+def _tick_effect(inst: EffectInstance, target) -> bool:
+    """周期结算（原版 MobEffect.applyEffectTick 的触发间隔）。返回 False 时效果立即结束。"""
     amp = inst.amplifier
     duration = inst.duration
     if inst.effect == "regeneration":
@@ -249,19 +256,17 @@ def _tick_effect(inst: EffectInstance, target) -> None:
     elif inst.effect == "poison":
         interval = max(1, 25 >> amp)
         if duration % interval == 0 and target.health > 1.0:
-            target.health = max(1.0, target.health - 1.0)   # 中毒不致死
-    elif inst.effect == "hunger":
-        # 原版按消耗度累积；这里近似为每 40 tick 扣 1 点饱和/饥饿
-        if duration % 40 == 0 and hasattr(target, "food"):
-            if getattr(target, "saturation", 0.0) > 0:
-                target.saturation = max(0.0, target.saturation - 1.0)
+            if getattr(target, "absorption", 0.0) > 0:
+                _damage(target, 1.0)
             else:
-                target.food = max(0, target.food - 1)
+                target.health = max(1.0, target.health - 1.0)   # 中毒不致死
+    elif inst.effect == "hunger":
+        if hasattr(target, "food") and hasattr(target, "gamemode"):       # HungerMobEffect
+            from .food import add_exhaustion
+            add_exhaustion(target, 0.005 * (amp + 1))
     elif inst.effect == "absorption":
-        # 伤害吸收：生效期间维持吸收心（原版在施加时设置，这里补满到上限）
-        cap = 4.0 * (amp + 1)
-        if getattr(target, "absorption", 0.0) < cap and duration > 1:
-            target.absorption = max(getattr(target, "absorption", 0.0), cap)
+        return getattr(target, "absorption", 0.0) > 0      # 吸收心打光后效果随之结束
+    return True
 
 
 # --------------------------------------------------------------------------
