@@ -1,5 +1,6 @@
-"""Lightning and lightning rods (batch 2c).
+"""Lightning and lightning rods.
 
+* ServerLevel.tickChunk: where and how often lightning strikes in a thunderstorm (natural_strikes).
 * ServerLevel.findLightningRod: a lightning rod within 128 blocks of where a bolt would
   land, that is the top block of its column (WORLD_SURFACE heightmap - 1), takes the bolt.
   The nearest one wins; the bolt lands on top of it (Vec3.atBottomCenterOf(rod.above())).
@@ -8,17 +9,23 @@
 
 Vanilla only searches rods in loaded chunks (the POI manager); PyMC searches the chunks
 loaded by players, through a per-chunk index (world/block_index.py).
+
+Not here: fire, skeleton horse traps and cleaning copper.
 """
 
 from __future__ import annotations
 
 import math
+import random
+from functools import cache
 
 from .block_index import ChunkBlockIndex, player_chunks
 
 ROD = "minecraft:lightning_rod"
 RANGE = 128
 TOP_Y = 319
+STRIKE_CHANCE = 100000
+DAMAGE_RADIUS = 3.0
 
 _RODS = ChunkBlockIndex("lightning_rod", (ROD,))
 
@@ -69,17 +76,88 @@ def motion_blocking_height(server, x: int, z: int):
     return -64
 
 
-def strike_target(server, x: float, y: float, z: float, now: int = 0) -> tuple[float, float, float]:
-    """Where a bolt aimed at (x, y, z) lands: on top of a lightning rod in range of the
-    surface there (ServerLevel.findLightningTargetAround), or as aimed."""
-    if getattr(server, "world_storage", None) is None:
-        return x, y, z
-    bx, bz = math.floor(x), math.floor(z)
-    surface = motion_blocking_height(server, bx, bz)
-    rod = find_lightning_rod(server, bx, math.floor(y) if surface is None else surface, bz, now)
-    if rod is None:
-        return x, y, z
-    return rod[0] + 0.5, rod[1] + 1.0, rod[2] + 0.5
+def _living(server) -> list:
+    """Living mobs and players. Spectators too: vanilla passes its own filter, without NO_SPECTATORS."""
+    return server.entity_manager.of_kind("mob") + [p for p in server.get_online_players()
+                                                   if not getattr(p, "_dead", False)]
+
+
+def _can_see_sky(server, x: int, y: int, z: int, now: int) -> bool:
+    """Level.canSeeSky(pos): full sky light"""
+    from .spawning import _light_at
+    light = _light_at(server, x, y, z, now) if -64 <= y <= TOP_Y else None
+    return light is not None and light[1] >= 15
+
+
+def strike_target(server, x: int, z: int, now: int = 0, rng=random):
+    """ServerLevel.findLightningTargetAround: the block position a bolt in this column goes to.
+    A lightning rod in range, else a random living entity under the open sky within 3 blocks of
+    the column (from the surface up), else the surface. None when the chunk is not there."""
+    surface = motion_blocking_height(server, x, z)
+    if surface is None:
+        return None
+    rod = find_lightning_rod(server, x, surface, z, now)
+    if rod is not None:
+        return rod[0], rod[1] + 1, rod[2]
+    box = (x - 3, surface - 3, z - 3), (x + 4, TOP_Y + 5, z + 4)
+    exposed = [pos for entity in _living(server) if _touches(entity, *box)
+               and _can_see_sky(server, *(pos := (math.floor(entity.x), math.floor(entity.y), math.floor(entity.z))), now)]
+    return rng.choice(exposed) if exposed else (x, surface, z)
+
+
+def _touches(entity, low, high) -> bool:
+    """Whether an entity's box meets the box from low to high."""
+    height = float((getattr(entity, "profile", None) or {}).get("height", 1.8))
+    return (entity.x + 0.3 > low[0] and entity.x - 0.3 < high[0] and entity.y + height > low[1]
+            and entity.y < high[1] and entity.z + 0.3 > low[2] and entity.z - 0.3 < high[2])
+
+
+def hit_by(bolt, entities) -> list:
+    """LightningBolt.tick: the entities within 3 blocks of the bolt, up to 9 blocks above it"""
+    r = DAMAGE_RADIUS
+    low, high = (bolt.x - r, bolt.y - r, bolt.z - r), (bolt.x + r, bolt.y + 6.0 + r, bolt.z + r)
+    return [entity for entity in entities if _touches(entity, low, high)]
+
+
+@cache
+def _biome_climates() -> dict[int, tuple[bool, float]]:
+    """Biome id -> (has precipitation, temperature), from the vanilla registry"""
+    from protocol.gamedata import load_data
+    from .biomes import BIOME_NAME_TO_ID
+    entries = load_data("registries_767.json")["minecraft:worldgen/biome"]
+    return {biome: (bool(entries[name]["value"]["has_precipitation"]["value"]),
+                    float(entries[name]["value"]["temperature"]["value"]))
+            for name, biome in BIOME_NAME_TO_ID.items()}
+
+
+def _rains_in_biome(server, x: int, y: int, z: int) -> bool:
+    """Biome.getPrecipitationAt == RAIN: not dry, and too warm for snow. Leaves out the small
+    noise vanilla adds above y 80 and the warm patches of frozen oceans."""
+    load = getattr(server.world_storage, "load_generated_chunk_with_biomes", None)
+    loaded = load(x >> 4, z >> 4) if load is not None else None
+    if loaded is None or loaded[1] is None:
+        return True                         # chunks without biomes count as plains
+    section = min(max((y + 64) >> 4, 0), len(loaded[1]) - 1)
+    biome = loaded[1][section][((y >> 2) & 3) * 16 + ((z >> 2) & 3) * 4 + ((x >> 2) & 3)]
+    wet, temperature = _biome_climates().get(biome, (True, 0.8))
+    if y > 80:
+        temperature -= (y - 80) * 0.05 / 40.0
+    return wet and temperature >= 0.15
+
+
+def natural_strikes(server, now: int = 0, rng=random) -> list[tuple[int, int, int]]:
+    """ServerLevel.tickChunk during a thunderstorm: each ticking chunk has a 1 in 100000 chance per
+    tick to aim a bolt at a random column; it strikes if it rains where the bolt would land."""
+    from .random_ticks import _Level, block_random_pos, ticking_chunks
+    strikes = []
+    for cx, cz in ticking_chunks(server):
+        if rng.randrange(STRIKE_CHANCE):
+            continue
+        x, _, z = block_random_pos(server, cx * 16, 0, cz * 16)
+        target = strike_target(server, x, z, now, rng)
+        if target is not None and _Level(server, now).is_raining_at(*target) and _rains_in_biome(server, *target):
+            strikes.append(target)
+    return strikes
 
 
 def power_lightning_rod(server, bolt_x: float, bolt_y: float, bolt_z: float) -> bool:

@@ -1208,9 +1208,8 @@ class MinecraftServer:
         from world.vibrations import tick as tick_vibrations
         await tick_vibrations(self)
 
-        # 雷暴落雷 (每 5 秒一次判定)
-        if tick_count % 100 == 0:
-            await self._tick_lightning(tick_count)
+        # 雷暴落雷
+        await self._tick_lightning(tick_count)
 
         # Fluid system tick
         if self.fluid_system is not None:
@@ -1248,46 +1247,28 @@ class MinecraftServer:
                     await other.send_packet(pid, info)
 
     async def _tick_lightning(self, tick_count: int = 0):
-        """雷暴天气时在随机玩家附近落雷, 伤害落点附近的生物和玩家。
-        128 格内露天的避雷针会把落点引到自己顶上并被充能 (world/lightning.py)。"""
-        if self.weather != "thunder":
+        """雷暴落雷: 每个加载区块每刻 1/100000, 落点规则见 world/lightning.py。"""
+        if self.weather != "thunder" or not self.get_online_players():
             return
-        players = self.get_online_players()
-        if not players:
-            return
+        from world.lightning import natural_strikes
+        for x, y, z in natural_strikes(self, tick_count):
+            await self._strike_lightning(x + 0.5, float(y), z + 0.5)
 
-        import random
-        target_player = random.choice(players)
-        lx = target_player.x + random.uniform(-24, 24)
-        lz = target_player.z + random.uniform(-24, 24)
-        ly = target_player.y
-        from world.lightning import power_lightning_rod, strike_target
-        lx, ly, lz = strike_target(self, lx, ly, lz, tick_count)
-
-        bolt = self.entity_manager.create_lightning(lx, ly, lz)
-        from handlers.play import broadcast_entity_spawn
-        await broadcast_entity_spawn(self, bolt)
-        if power_lightning_rod(self, lx, ly, lz):
-            await self.flush_redstone_output()
-        logger.debug(
-            f"闪电击中 ({lx:.1f}, {ly:.1f}, {lz:.1f}) "
-            f"附近玩家 {target_player.username}"
-        )
-
-        # 伤害落点 3 格内的玩家
-        from handlers.play import _damage_player
-        for player in players:
-            if player.gamemode in {"creative", "spectator"}:
-                continue
-            if bolt.distance_squared_to(player.x, player.y, player.z) <= 9.0:
-                await _damage_player(player, 5.0, "闪电", self)
-
-        # 伤害落点 3 格内的生物
+    async def _strike_lightning(self, x: float, y: float, z: float):
+        """生成一道闪电: 给避雷针充能, 伤害落点附近的生物和玩家。"""
+        from handlers.play import _damage_player, broadcast_entity_spawn
         from handlers.play.combat import damage_mob
-        for entity in self.entity_manager.list_entities():
-            if entity.kind == "mob" and entity.entity_id != bolt.entity_id:
-                if bolt.distance_squared_to(entity.x, entity.y, entity.z) <= 9.0:
-                    damage_mob(self, entity, 5.0)
+        from world.lightning import hit_by, power_lightning_rod
+        bolt = self.entity_manager.create_lightning(x, y, z)
+        await broadcast_entity_spawn(self, bolt)
+        if power_lightning_rod(self, x, y, z):
+            await self.flush_redstone_output()
+        logger.debug(f"闪电击中 ({x:.1f}, {y:.1f}, {z:.1f})")
+        for player in hit_by(bolt, self.get_online_players()):
+            if player.gamemode not in {"creative", "spectator"}:
+                await _damage_player(player, 5.0, "闪电", self)
+        for mob in hit_by(bolt, self.entity_manager.of_kind("mob")):
+            damage_mob(self, mob, 5.0)
 
     async def _tick_redstone(self):
         """Run one redstone game tick and send the results to the players."""
