@@ -88,11 +88,40 @@ async def handle_use_item(conn, payload, server) -> bool:
     返回是否处理了该物品（未处理时保持原 TODO 行为）。
     注：原版喝药水需要 1.6 秒蓄力，这里简化为立即生效。
     """
+    from handlers.play.blocks import _acknowledge_block_change
+    from protocol.data_types import read_float, read_varint
+    hand, sequence, offset = 0, None, 0
+    if payload:
+        hand, offset = read_varint(payload, offset)
+        if conn.protocol_version >= 759:
+            sequence, offset = read_varint(payload, offset)
+        if conn.protocol_version == 767:
+            conn.yaw, offset = read_float(payload, offset)
+            conn.pitch, offset = read_float(payload, offset)
+    try:
+        return await _use_item(conn, server, hand, sequence)
+    finally:
+        if sequence is not None:
+            # until then the client shows the blocks it predicted, such as poured water
+            await _acknowledge_block_change(conn, sequence)
+
+
+async def _use_item(conn, server, hand: int, sequence: int | None) -> bool:
     inv = getattr(conn, "inventory_obj", None)
     if inv is None:
         return False
-    held = inv.get_held_item_from_slot(conn.selected_hotbar_slot)
+    from world.buckets import held_slot, is_bucket, use_bucket
+    held = inv.get_slot(held_slot(conn, hand))
     if held is None or held.is_empty:
+        return False
+    if is_bucket(held):
+        from handlers.play.blocks import _within_reach
+        clicked = getattr(conn, "last_use_on", None)
+        hit = None
+        if clicked is not None and sequence == clicked[0] + 1 and hand == clicked[1] and _within_reach(conn, *clicked[2]):
+            hit = clicked[2:]
+        return await use_bucket(conn, server, hand, hit)
+    if hand != 0:
         return False
     item_id = held.item_id
 

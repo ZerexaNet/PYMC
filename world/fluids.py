@@ -89,7 +89,10 @@ class _Tables:
             if "waterlogged" in props:
                 self.container[state] = 1
                 if props["waterlogged"] == "false" and props.get("type") != "double":
-                    wet = tuple(sorted({**props, "waterlogged": "true"}.items()))
+                    wet = {**props, "waterlogged": "true"}
+                    if "lit" in wet:                # CampfireBlock / AbstractCandleBlock.placeLiquid put it out
+                        wet["lit"] = "false"
+                    wet = tuple(sorted(wet.items()))
                     self.waterlogged[state] = BLOCK_KEY_TO_STATE_ID[(name, wet)]
             elif name in _ALWAYS_WATER and name != "minecraft:bubble_column":
                 self.container[state] = 1       # LiquidBlockContainer.canPlaceLiquid is false
