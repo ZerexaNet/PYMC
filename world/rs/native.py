@@ -174,39 +174,43 @@ def native_available() -> bool:
 
 
 def _flat(chunk) -> array:
+    from ..block_index import flatten
     """[y][z][x] block lists (or a flat array) -> flat uint16 array."""
     if isinstance(chunk, array) and chunk.typecode == "H":
         return chunk
-    return array("H", chain.from_iterable(chain.from_iterable(chunk)))
+    return flatten(chunk)
 
 
 # ------------------------------------------------------------- explosions
 
-def explosion_blocks(get_chunk, x: float, y: float, z: float, power: float, rand: list[float]):
-    """Explosion.explode() block rays in C++. get_chunk(cx, cz) -> chunk or None."""
-    lib = load_library()
-    if lib is None:
-        return None
-    reach = power * 1.3 / 0.22500001 * 0.3 + 2
-    keys, ptrs, ymin, rows, _keep = _chunk_set(get_chunk, x, y, z, reach)
-    out = (ctypes.c_int32 * (3 * 65536))()
-    rnd = (ctypes.c_double * len(rand))(*rand)
-    n = lib.vrs_explosion_blocks(len(_keep), keys, ptrs, ymin, rows, x, y, z, power, rnd, out, 65536)
-    return [(out[k * 3], out[k * 3 + 1], out[k * 3 + 2]) for k in range(max(0, n))]
+class ExplosionChunks:
+    """The chunks around an explosion for the C++ block rays and for getSeenPercent."""
 
-
-class ExposureContext:
-    """Chunk slices around an explosion for repeated getSeenPercent calls."""
-
-    def __init__(self, get_chunk, x: float, y: float, z: float, reach: float):
+    def __init__(self, get_chunk, x: float, y: float, z: float, power: float):
         self.lib = load_library()
-        self.chunks = _chunk_set(get_chunk, x, y, z, reach + 3) if self.lib is not None else None
+        self.center = (x, y, z)
+        self.power = power
+        reach = max(power * 1.3 / 0.22500001 * 0.3 + 2, power * 2.0 + 3)
+        self.chunks = _chunk_set(get_chunk, x, y, z, reach)
+
+    def blocks(self, rand: list[float]) -> list[tuple[int, int, int]]:
+        """Explosion.explode(): the positions the rays destroy."""
+        keys, ptrs, ymin, rows, keep = self.chunks
+        rnd = (ctypes.c_double * len(rand))(*rand)
+        n = max(0, self.lib.vrs_explosion_blocks(len(keep), keys, ptrs, ymin, rows, *self.center, self.power, rnd,
+                                                 _EXPLOSION_OUT, 65536))
+        flat = _EXPLOSION_OUT[:n * 3]
+        return list(zip(flat[0::3], flat[1::3], flat[2::3]))
 
     def exposure(self, center, box) -> float:
+        """Explosion.getSeenPercent"""
         (x0, y0, z0), (x1, y1, z1) = box
         keys, ptrs, ymin, rows, keep = self.chunks
         return self.lib.vrs_exposure(len(keep), keys, ptrs, ymin, rows, center[0], center[1], center[2],
                                      x0, y0, z0, x1, y1, z1)
+
+
+_EXPLOSION_OUT = (ctypes.c_int32 * (3 * 65536))()
 
 
 def _chunk_set(get_chunk, x: float, y: float, z: float, reach: float):
@@ -734,11 +738,12 @@ class NativeRedstoneEngine(RedstoneEngine):
                         continue
                     chunks[key] = chunk
                 chunk[y + 64][z & 15][x & 15] = state
-            from world.random_ticks import invalidate
             for (cx, cz), chunk in chunks.items():
                 storage.save_generated_chunk(cx, cz, chunk)
-                invalidate(self.server, cx, cz)
-        self.visual_updates.extend((x, y, z, s) for (x, y, z), s in final.items())
+        states = [(x, y, z, s) for (x, y, z), s in final.items()]
+        self.visual_updates.extend(states)
+        from ..block_index import changed
+        changed(self.server, states)
         from ..fluids import notify
         notify(self.server, list(final))
 

@@ -23,6 +23,7 @@ import heapq
 import logging
 import sys
 
+from .. import block_index
 from ..chunk_io import BLOCK_KEY_TO_STATE_ID, BLOCK_NAME_TO_DEFAULT_STATE, STATE_ID_TO_BLOCK
 
 logger = logging.getLogger("PyMC.红石")
@@ -225,6 +226,8 @@ class Level:
             return False
         chunk[y + 64][z & 15][x & 15] = int(state)
         self._dirty.add((x >> 4, z >> 4))
+        if self.server is not None:
+            block_index.changed(self.server, ((x, y, z, int(state)),))
         return True
 
     def flush(self):
@@ -235,10 +238,6 @@ class Level:
                 chunk = self._chunks.get((cx, cz))
                 if chunk is not None:
                     storage.save_generated_chunk(cx, cz, chunk)
-            if self._dirty:
-                from world.random_ticks import invalidate
-                for cx, cz in self._dirty:
-                    invalidate(self.server, cx, cz)
         self._dirty.clear()
         self._chunks.clear()
 

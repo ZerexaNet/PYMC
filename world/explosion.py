@@ -13,12 +13,12 @@ Vanilla 1.21.1 explosions (net.minecraft.world.level.Explosion):
 
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
 import json
 import math
 import random
 from functools import lru_cache
+
+from . import block_index
 
 EXPLOSION_PARTICLE = 22          # minecraft:explosion
 EXPLOSION_EMITTER_PARTICLE = 21  # minecraft:explosion_emitter
@@ -124,14 +124,8 @@ def _clear_line(get_block, passable, start, end) -> bool:
     return True
 
 
-# Explosions are computed off the event loop, whether or not the server's
-# multithreaded chunk generation is enabled: rays, exposure and loot rolls only
-# read the world; applying the result happens back on the server thread.
-_EXPLOSION_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="Explosion")
-
-
 def _plan_explosion(server, x, y, z, power, destroy, targets, seed):
-    """Worker thread: what the explosion destroys, drops and does to each target (read only)."""
+    """What the explosion destroys, drops and does to each target (only reads the world)."""
     from .block_behavior import get_block_drops
     from .chunk_io import STATE_ID_TO_BLOCK
     from .editing import _get_block_from_cache
@@ -141,17 +135,17 @@ def _plan_explosion(server, x, y, z, power, destroy, targets, seed):
     def get_block(bx, by, bz):
         return _get_block_from_cache(server, cache, bx, by, bz)
 
-    from .editing import _get_edit_chunk
     from .rs import native
-
-    def get_chunk(cx, cz):
-        return _get_edit_chunk(server, cache, cx, cz)
+    chunks = None
+    if native.native_available() and (destroy or targets):
+        flat_chunk = block_index.flat_chunks(server)
+        chunks = native.ExplosionChunks(flat_chunk, x, y, z, power)
 
     positions = []
     if destroy:
-        if native.native_available():
+        if chunks is not None:
             # same rays in C++; the per-ray random intensities still come from rng
-            positions = native.explosion_blocks(get_chunk, x, y, z, power, [rng.random() for _ in range(_RAY_COUNT)])
+            positions = chunks.blocks([rng.random() for _ in range(_RAY_COUNT)])
         else:
             positions = affected_blocks(get_block, x, y, z, power, rng)
     rng.shuffle(positions)
@@ -162,13 +156,11 @@ def _plan_explosion(server, x, y, z, power, destroy, targets, seed):
             continue
         name, props = STATE_ID_TO_BLOCK.get(state, ("minecraft:air", {}))
         drops = [] if name == "minecraft:tnt" else [
-            (stack.item_id, stack.count) for stack in get_block_drops(name, None, props, explosion_radius=power)]
+            (stack.item_id, stack.count) for stack in get_block_drops(name, None, props, explosion_radius=power, rng=rng)]
         blocks.append((pos, state, name, drops, rng.randrange(20) + 10))
     reach = power * 2.0
     impacts = []
-    exposure = None
-    if targets and native.native_available():
-        exposure = native.ExposureContext(get_chunk, x, y, z, reach).exposure
+    exposure = chunks.exposure if chunks is not None else None
     for key, box_min, box_max, eye in targets:
         impact, direction = _impact(get_block, (x, y, z), reach, box_min, box_max, eye, exposure)
         if impact > 0:
@@ -188,11 +180,16 @@ async def explode(server, x: float, y: float, z: float, power: float = 4.0,
     from_creeper = getattr(source, "mob_type", None) == "creeper"
     destroy = destroy_blocks and (mob_griefing or not from_creeper)
 
-    # snapshot of who can be hit (positions as of now)
+    # who can be hit: Entity.position within reach of the centre
+    reach = power * 2.0
+
+    def near(target) -> bool:
+        return (target.x - x) ** 2 + (target.y - y) ** 2 + (target.z - z) ** 2 <= reach * reach
+
     players = [p for p in server.get_online_players()
-               if not getattr(p, "_dead", False) and p.gamemode != "spectator"]
+               if near(p) and not getattr(p, "_dead", False) and p.gamemode != "spectator"]
     entities = [e for e in server.entity_manager.list_entities()
-                if e is not source and getattr(e, "alive", True)]
+                if near(e) and e is not source and getattr(e, "alive", True)]
     targets = []
     for i, player in enumerate(players):
         targets.append((("player", i), (player.x - 0.3, player.y, player.z - 0.3),
@@ -204,12 +201,9 @@ async def explode(server, x: float, y: float, z: float, power: float = 4.0,
         targets.append((("entity", i), (entity.x - half, entity.y, entity.z - half),
                         (entity.x + half, entity.y + height, entity.z + half), (entity.x, eye, entity.z)))
 
-    loop = asyncio.get_running_loop()
-    blocks, impacts = await loop.run_in_executor(
-        _EXPLOSION_POOL, _plan_explosion, server, x, y, z, power, destroy, targets, random.getrandbits(48))
+    blocks, impacts = _plan_explosion(server, x, y, z, power, destroy, targets, random.getrandbits(48))
 
-    # --- entities: damage + knockback (server thread) ----------------------
-    reach = power * 2.0
+    # --- entities: damage + knockback ---------------------------------------
     knockback: dict = {}
     from handlers.play.combat import damage_mob, _broadcast_entity_hurt
     from handlers.play.join import _damage_player
@@ -241,7 +235,7 @@ async def explode(server, x: float, y: float, z: float, power: float = 4.0,
         entity.vz += direction[2] * impact
         entity.on_ground = False
 
-    # --- blocks (server thread) ---------------------------------------------
+    # --- blocks -------------------------------------------------------------
     cache: dict = {}
     dirty: set = set()
     changes = []

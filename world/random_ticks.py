@@ -36,6 +36,8 @@ import math
 import random
 from functools import lru_cache
 
+from .block_index import ChunkBlockIndex, invalidate_all, scan_chunk
+
 SECTION_COUNT = 24          # y -64 .. 319
 MIN_Y = -64
 PLAYER_RANGE_SQ = 16384.0   # ChunkMap.playerIsCloseEnoughForSpawning
@@ -614,30 +616,13 @@ def ticking_chunks(server) -> list[tuple[int, int]]:
     return sorted(out)
 
 
-SECTION_REFRESH = 1200      # ticks before a chunk's ticking sections are scanned again
-SCANS_PER_TICK = 16         # new chunks scanned per tick (the rest wait a tick or two)
-
-
-def _sections_cache(server) -> dict:
-    return server.__dict__.setdefault("_random_tick_sections", {})
+SCANS_PER_TICK = 2          # chunks scanned per tick that no worker thread has scanned (the rest wait)
+_TICKING = ChunkBlockIndex("random_ticks", states=lambda: ticking_states())
 
 
 def invalidate(server, cx: int, cz: int) -> None:
-    """A chunk changed: scan its sections again before the next random tick."""
-    cache = server.__dict__.get("_random_tick_sections")
-    if cache:
-        cache.pop((cx, cz), None)
-    from .block_index import invalidate_all
+    """A chunk was replaced: scan it again before the next random tick."""
     invalidate_all(server, cx, cz)
-
-
-def ticking_sections(chunk, table) -> tuple[int, ...]:
-    """LevelChunkSection.isRandomlyTicking: the sections holding a randomly ticking state."""
-    from itertools import chain
-    keys = table.keys()
-    return tuple(section for section in range(SECTION_COUNT)
-                 if not keys.isdisjoint(chain.from_iterable(chain.from_iterable(
-                     chunk[section * 16:section * 16 + 16]))))
 
 
 async def tick(server, tick_count: int) -> None:
@@ -650,38 +635,34 @@ async def tick(server, tick_count: int) -> None:
     table = ticking_states()
     level = _Level(server, tick_count)
     storage = server.world_storage
-    cache = _sections_cache(server)
     scans = 0
     v = server._random_tick_lcg & 0xFFFFFFFF
     for cx, cz in ticking_chunks(server):
-        chunk = storage.load_generated_chunk(cx, cz)
-        if chunk is None:
-            continue
-        entry = cache.get((cx, cz))
-        if entry is None or tick_count - entry[0] >= SECTION_REFRESH or tick_count < entry[0]:
-            if scans >= SCANS_PER_TICK and entry is None:
+        cells = _TICKING.cells(server, cx, cz)
+        if cells is None:
+            if scans >= SCANS_PER_TICK:
                 continue
-            if scans < SCANS_PER_TICK:
-                scans += 1
-                entry = cache[(cx, cz)] = (tick_count, ticking_sections(chunk, table))
-        sections = entry[1]
-        if not sections:
+            chunk = storage.load_generated_chunk(cx, cz)
+            if chunk is None:
+                continue
+            scans += 1
+            cells = scan_chunk(server, cx, cz, chunk)[_TICKING.key]
+        if not cells:
             continue
         x0, z0 = cx * 16, cz * 16
         hits = []
         # Level.getBlockRandomPos for each ticking section, bottom to top, speed times each
-        for section in sections:
+        for section in cells.sections:      # LevelChunkSection.isRandomlyTicking
             base = section * 16
             for _ in range(speed):
                 v = (v * 3 + 1013904223) & 0xFFFFFFFF
                 i = (v - 0x100000000 if v & 0x80000000 else v) >> 2
                 ly, lz, lx = base + ((i >> 16) & 15), (i >> 8) & 15, i & 15
-                if chunk[ly][lz][lx] in table:
+                if ly << 8 | lz << 4 | lx in cells:
                     hits.append((lx, ly, lz))
-        # run the hits in order, re-reading the block (an earlier hit may have changed it)
+        # run the hits in order; an earlier hit may have changed a block (the index follows)
         for lx, ly, lz in hits:
-            chunk = storage.load_generated_chunk(cx, cz) or chunk
-            state = chunk[ly][lz][lx]
+            state = cells.get(ly << 8 | lz << 4 | lx)
             ticker = table.get(state)
             if ticker is not None:
                 ticker(level, state, x0 + lx, ly + MIN_Y, z0 + lz, _rng)

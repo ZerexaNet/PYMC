@@ -943,8 +943,13 @@ class WorldStorage:
         # 已解码区块的 LRU 缓存
         self._decoded: OrderedDict = OrderedDict()
         self._decoded_lock = threading.Lock()
+        self._last_decoded: tuple = (None, None)    # (key, blocks) of the last load_generated_chunk
         # chunks whose generated fluids FluidSystem has not checked yet
         self.unsettled_fluids: set[tuple[int, int]] = set()
+        self._checked_fluids: set[tuple[int, int]] = set()
+        # changed chunks that so far only exist decoded: encoding a chunk takes about 10 ms, so it is
+        # done once before the region file is written instead of on every block change
+        self._unsaved: set[tuple[int, int]] = set()
         # Region files are read, modified and written from the event loop and
         # from chunk-generation worker threads: serialize all region access so
         # two writers never race on the same .tmp file or a half-built region.
@@ -1054,6 +1059,8 @@ class WorldStorage:
             区块 NBT 数据，或 None (区块不存在)
         """
         with self._io_lock:
+            if (cx, cz) in self._unsaved:
+                self._store_unsaved((cx, cz))
             rx, rz, index = self._chunk_to_region(cx, cz)
             region = self._load_region(rx, rz)
             if region is None:
@@ -1079,9 +1086,51 @@ class WorldStorage:
     def _decoded_cache_put(self, key, blocks, biomes):
         with self._decoded_lock:
             self._decoded[key] = (blocks, biomes)
+            self._last_decoded = (None, None)
             self._decoded.move_to_end(key)
-            while len(self._decoded) > self.DECODED_CACHE_SIZE:
-                self._decoded.popitem(last=False)
+            if len(self._decoded) <= self.DECODED_CACHE_SIZE:
+                return
+        self._evict_decoded()
+
+    def _evict_decoded(self):
+        while True:
+            with self._decoded_lock:
+                if len(self._decoded) <= self.DECODED_CACHE_SIZE:
+                    return
+                key = next(iter(self._decoded))
+                if key not in self._unsaved:
+                    del self._decoded[key]
+                    if self._last_decoded[0] == key:
+                        self._last_decoded = (None, None)
+                    continue
+            self._store_unsaved(key)
+
+    def _store_unsaved(self, key):
+        """Encode a changed chunk into its region (in memory)."""
+        with self._io_lock:
+            with self._decoded_lock:
+                if key not in self._unsaved:
+                    return
+                # a change made while the chunk is encoded marks it again
+                self._unsaved.discard(key)
+                blocks, biomes = self._decoded[key]
+            try:
+                data = serialize_chunk(blocks, chunk_x=key[0], chunk_z=key[1], chunk_biomes=biomes,
+                                       fluids_settled=key not in self.unsettled_fluids)
+            except BaseException:
+                self._unsaved.add(key)
+                raise
+            self._put_raw(*key, data)
+
+    def fluids_checked(self, key):
+        """FluidSystem looked at this chunk: not again when it is decoded the next time."""
+        self.unsettled_fluids.discard(key)
+        self._checked_fluids.add(key)
+
+    def has_biomes(self, cx: int, cz: int) -> bool:
+        with self._decoded_lock:
+            entry = self._decoded.get((cx, cz))
+        return entry is not None and entry[1] is not None
 
     BUILT_CACHE_SIZE = 1024
 
@@ -1115,9 +1164,16 @@ class WorldStorage:
         返回:
             [y][z][x] 方块数组，或 None（不存在 / 无法解析）
         """
-        entry = self._decoded_cache_get((cx, cz))
-        if entry is not None:
-            return entry[0]
+        key = (cx, cz)
+        last_key, blocks = self._last_decoded
+        if last_key == key:
+            return blocks
+        with self._decoded_lock:
+            entry = self._decoded.get(key)
+            if entry is not None:
+                self._decoded.move_to_end(key)
+                self._last_decoded = (key, entry[0])
+                return entry[0]
         loaded = self.load_generated_chunk_with_biomes(cx, cz)
         return loaded[0] if loaded is not None else None
 
@@ -1143,7 +1199,7 @@ class WorldStorage:
         decoded = deserialize_chunk_with_biomes(raw)
         if decoded is None or decoded[0] is None:
             return None
-        if fluids_unsettled(raw):
+        if (cx, cz) not in self._checked_fluids and fluids_unsettled(raw):
             self.unsettled_fluids.add((cx, cz))
         self._decoded_cache_put((cx, cz), decoded[0], decoded[1])
         return decoded
@@ -1157,30 +1213,40 @@ class WorldStorage:
             nbt_data: 区块 NBT 数据 (原始未压缩)
         """
         with self._io_lock:
-            rx, rz, index = self._chunk_to_region(cx, cz)
-            region = self._get_or_create_region(rx, rz)
-            region.set_chunk(index, nbt_data)
-            self._cache.mark_dirty((rx, rz))
+            self._unsaved.discard((cx, cz))
+            self._put_raw(cx, cz, nbt_data)
             self._invalidate_built(cx, cz)
 
+    def _put_raw(self, cx: int, cz: int, nbt_data: bytes):
+        rx, rz, index = self._chunk_to_region(cx, cz)
+        region = self._get_or_create_region(rx, rz)
+        region.set_chunk(index, nbt_data)
+        self._cache.mark_dirty((rx, rz))
+
     def save_generated_chunk(self, cx: int, cz: int, chunk_blocks, chunk_biomes=None):
-        """保存区块方块数组到 Linear V2 区域文件（内容为原版 Chunk NBT）。"""
-        if chunk_biomes is None:
-            previous = self._decoded_cache_get((cx, cz))
-            if previous is not None:
-                chunk_biomes = previous[1]
-        if self.load_chunk(cx, cz) is None:
-            self.unsettled_fluids.add((cx, cz))         # newly generated
-        self._decoded_cache_put((cx, cz), chunk_blocks, chunk_biomes)
-        self.save_chunk(
-            cx,
-            cz,
-            serialize_chunk(chunk_blocks, chunk_x=cx, chunk_z=cz, chunk_biomes=chunk_biomes,
-                            fluids_settled=(cx, cz) not in self.unsettled_fluids)
-        )
+        """
+        记录区块方块数组的修改。
+
+        数组只标记为未保存；编码成原版 Chunk NBT 推迟到 flush()、缓存淘汰或读取原始数据时进行。
+        """
+        key = (cx, cz)
+        previous = self._decoded_cache_get(key)
+        if chunk_biomes is None and previous is not None:
+            chunk_biomes = previous[1]
+        if previous is None and self.load_chunk(cx, cz) is None:
+            self.unsettled_fluids.add(key)              # newly generated
+        with self._decoded_lock:
+            self._decoded[key] = (chunk_blocks, chunk_biomes)
+            self._last_decoded = (None, None)
+            self._decoded.move_to_end(key)
+            self._unsaved.add(key)
+            self._built.pop(key, None)
+        self._evict_decoded()
 
     def flush(self):
         """将所有修改过的区域写入磁盘。"""
+        for key in list(self._unsaved):
+            self._store_unsaved(key)
         with self._io_lock:
             for key in list(self._cache.dirty):
                 rx, rz = key
@@ -1198,7 +1264,7 @@ class WorldStorage:
     def has_dirty_regions(self) -> bool:
         """是否存在尚未落盘的区域修改。"""
         with self._io_lock:
-            return bool(self._cache.dirty)
+            return bool(self._cache.dirty or self._unsaved)
 
     def close(self):
         """关闭存储，保存所有未写入的数据。"""

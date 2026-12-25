@@ -24,6 +24,9 @@ class FluidStorage(MemoryStorage):
         self.world_dir = world_dir
         self.unsettled_fluids = set()
 
+    def fluids_checked(self, key):
+        self.unsettled_fluids.discard(key)
+
     def peek_generated_chunk(self, cx, cz):
         return self.chunks.get((cx, cz))
 
@@ -296,13 +299,15 @@ class NewChunkTests(FluidCase):
             storage = WorldStorage(folder)
             storage.save_generated_chunk(0, 0, chunk)
             self.assertEqual(storage.unsettled_fluids, {(0, 0)})
+            storage.flush()
             storage.unsettled_fluids.clear()
-            storage._decoded.clear()
+            storage._decoded.clear(); storage._last_decoded = (None, None)
             storage.load_generated_chunk(0, 0)          # saved before it was checked
             self.assertEqual(storage.unsettled_fluids, {(0, 0)})
             storage.unsettled_fluids.clear()
             storage.save_generated_chunk(0, 0, chunk)
-            storage._decoded.clear()
+            storage.flush()
+            storage._decoded.clear(); storage._last_decoded = (None, None)
             storage.load_generated_chunk(0, 0)
             self.assertEqual(storage.unsettled_fluids, set())
             storage.close()

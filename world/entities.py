@@ -476,10 +476,13 @@ class TntEntity(Entity):
     # axis-separated movement of the 0.98 x 0.98 box (Entity.move, simplified)
     def _box_free(self, server, x: float, y: float, z: float) -> bool:
         half = 0.49
-        for bx in range(math.floor(x - half), math.floor(x + half) + 1):
-            for bz in range(math.floor(z - half), math.floor(z + half) + 1):
-                for by in range(math.floor(y), math.floor(y + 0.98) + 1):
-                    if _is_solid(server.get_block_at(bx, by, bz)):
+        x0, x1, z0, z1 = math.floor(x - half), math.floor(x + half), math.floor(z - half), math.floor(z + half)
+        y0, y1 = math.floor(y), math.floor(y + 0.98)
+        passable, get_block = _passable_states(), server.get_block_at
+        for bx in range(x0, x1 + 1):
+            for bz in range(z0, z1 + 1):
+                for by in range(y0, y1 + 1):
+                    if get_block(bx, by, bz) not in passable:
                         return False
         return True
 
