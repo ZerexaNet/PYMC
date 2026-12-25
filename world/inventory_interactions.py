@@ -520,6 +520,7 @@ async def _drop_stack(conn, server, stack, count: int) -> int:
         entity.vy = 0.12
         entity.vz = math.cos(yaw) * 0.25
         entity.pickup_delay = 20
+        entity.thrower = conn
 
         from handlers.play.entities import broadcast_entity_spawn
         await broadcast_entity_spawn(server, entity)

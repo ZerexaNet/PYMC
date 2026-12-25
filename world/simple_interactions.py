@@ -122,6 +122,12 @@ async def _sound(server, pos, sound: str, volume: float = 1.0, pitch: float = 1.
         await server.play_sound(pos, "minecraft:" + sound, volume, pitch, 4)
 
 
+def _event(server, event: str, pos, conn=None, state=None) -> None:
+    """Level.gameEvent at a block, for sculk sensors (conn: who did it, state: the affected block)."""
+    from .vibrations import post_at_block
+    post_at_block(server, event, tuple(pos), conn, state)
+
+
 def _item(name: str, count: int = 1, **nbt):
     from .inventory import ItemStack
     return ItemStack("minecraft:" + name, count, nbt=nbt or None)
@@ -193,6 +199,7 @@ class FlowerPot(_Use):
             if not empty:
                 return True                   # CONSUME: a full pot takes nothing
             await _set(server, x, y, z, _default(potted))
+            _event(server, "block_change", (x, y, z), conn)
             await _consume(conn)
             return True
         if empty:
@@ -201,6 +208,7 @@ class FlowerPot(_Use):
         if plant is not None:
             await _give(conn, server, _item(plant.split(":")[1]))
         await _set(server, x, y, z, _default("minecraft:flower_pot"))
+        _event(server, "block_change", (x, y, z), conn)
         return True
 
 
@@ -219,6 +227,7 @@ class CandleCake(_Use):
         if candle_hit and held is None and props.get("lit") == "true":
             await _set(server, x, y, z, _with(state, lit="false"))
             await _sound(server, (x, y, z), "block.candle.extinguish")
+            _event(server, "block_change", (x, y, z), conn)
             return True
         if conn.gamemode != "creative" and conn.food >= 20:
             return False                      # Player.canEat(false) fails: PASS
@@ -227,6 +236,7 @@ class CandleCake(_Use):
             conn.saturation = min(conn.saturation + 0.4, conn.food)
             from handlers.play.join import _send_update_health
             await _send_update_health(conn)
+        _event(server, "eat", (x, y, z), conn)
         await _set(server, x, y, z, _with(_default("minecraft:cake"), bites="1"))
         await _pop(server, x, y, z, _item(name.split(":")[1][:-len("_cake")]))    # dropResources: the candle
         return True
@@ -256,6 +266,7 @@ class Pumpkin(_Use):
         dx, dz = _VEC[facing]
         await _pop(server, x, y, z, _item("pumpkin_seeds", 4), (0.5 + dx * 0.65, 0.1, 0.5 + dz * 0.65))
         await _damage_shears(conn, server)
+        _event(server, "shear", (x, y, z), conn)
         return True
 
 
@@ -274,7 +285,9 @@ class SweetBerryBush(_Use):
         await _pop(server, x, y, z, _item("sweet_berries", 1 + random.randrange(2) + (1 if age == 3 else 0)))
         await _sound(server, (x, y, z), "block.sweet_berry_bush.pick_berries", 1.0,
                      0.8 + random.random() * 0.4)
-        await _set(server, x, y, z, _with(state, age="1"))
+        picked = _with(state, age="1")
+        await _set(server, x, y, z, picked)
+        _event(server, "block_change", (x, y, z), conn, picked)
         return True
 
 
@@ -286,7 +299,9 @@ class CaveVines(_Use):
             return False
         await _pop(server, x, y, z, _item("glow_berries"))
         await _sound(server, (x, y, z), "block.cave_vines.pick_berries", 1.0, 0.8 + random.random() * 0.4)
-        await _set(server, x, y, z, _with(state, berries="false"))
+        picked = _with(state, berries="false")
+        await _set(server, x, y, z, picked)
+        _event(server, "block_change", (x, y, z), conn, picked)
         return True
 
 
@@ -304,9 +319,11 @@ class Beehive(_Use):
             await _sound(server, (x, y, z), "block.beehive.shear")
             await _pop(server, x, y, z, _item("honeycomb", 3))
             await _damage_shears(conn, server)
+            _event(server, "shear", (x, y, z), conn)
         elif held.item_id == "minecraft:glass_bottle":
             await _sound(server, (x, y, z), "item.bottle.fill")
             await _fill(conn, server, _item("honey_bottle"))
+            _event(server, "fluid_pickup", (x, y, z), conn)
         else:
             return False
         await _set(server, x, y, z, _with(state, honey_level="0"))
@@ -342,6 +359,7 @@ class Cauldron(_Use):
             await _set(server, x, y, z, new)
             await _fill(conn, server, _item("bucket"))
             await _sound(server, (x, y, z), sound)
+            _event(server, "fluid_place", (x, y, z))
             return True
         # an empty bucket out of a full cauldron (fillBucket)
         if held.item_id == "minecraft:bucket" and name in _BUCKET_OF and level == 3:
@@ -349,13 +367,16 @@ class Cauldron(_Use):
             await _set(server, x, y, z, _default("minecraft:cauldron"))
             await _fill(conn, server, _item(bucket))
             await _sound(server, (x, y, z), sound)
+            _event(server, "fluid_pickup", (x, y, z))
             return True
         # bottles: water out, water in
         if held.item_id == "minecraft:glass_bottle" and name == "minecraft:water_cauldron":
             await _fill(conn, server, _item("potion", potion="water"))
-            await _set(server, x, y, z, _default("minecraft:cauldron") if level <= 1
-                       else _with(state, level=str(level - 1)))
+            lowered = _default("minecraft:cauldron") if level <= 1 else _with(state, level=str(level - 1))
+            await _set(server, x, y, z, lowered)
+            _event(server, "block_change", (x, y, z), None, lowered)      # LayeredCauldronBlock.lowerFillLevel
             await _sound(server, (x, y, z), "item.bottle.fill")
+            _event(server, "fluid_pickup", (x, y, z))
             return True
         if _is_water_potion(held) and (name == "minecraft:cauldron"
                                        or (name == "minecraft:water_cauldron" and level < 3)):
@@ -364,6 +385,7 @@ class Cauldron(_Use):
             await _set(server, x, y, z, new)
             await _fill(conn, server, _item("glass_bottle"))
             await _sound(server, (x, y, z), "item.bottle.empty")
+            _event(server, "fluid_place", (x, y, z))
             return True
         return False
 
@@ -379,7 +401,9 @@ class RespawnAnchor(_Use):
         charges = int(props.get("charges", "0"))
         if held is None or held.item_id != "minecraft:glowstone" or charges >= 4:
             return False
-        await _set(server, x, y, z, _with(state, charges=str(charges + 1)))
+        charged = _with(state, charges=str(charges + 1))
+        await _set(server, x, y, z, charged)
+        _event(server, "block_change", (x, y, z), conn, charged)
         await _consume(conn)
         await _sound(server, (x, y, z), "block.respawn_anchor.charge")
         return True
@@ -428,6 +452,7 @@ class Bell(_Use):
         if hasattr(server, "_send_block_action"):
             await server._send_block_action((x, y, z), name, 1, face)      # direction.get3DDataValue()
         await _sound(server, (x, y, z), "block.bell.use", 2.0, 1.0)
+        _event(server, "block_change", (x, y, z), conn)
         return True
 
 

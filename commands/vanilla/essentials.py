@@ -971,6 +971,8 @@ def register(manager):
                 damage_mob(ctx.server, target, float("inf"))
             else:
                 ctx.server.entity_manager.remove_entity(target.entity_id)
+                from world.vibrations import post
+                post(ctx.server, "entity_die", (target.x, target.y, target.z), target)     # Entity.kill
         if len(targets) == 1:
             await ctx.success(translate("commands.kill.success.single", _entity_name(targets[0])))
         else:
@@ -1139,6 +1141,10 @@ def register(manager):
                                                 "minecraft:entity_type", "minecraft:entity_type"))
             return await ctx.fail(translate("commands.summon.failed"))
         await broadcast_entity_spawn(ctx.server, entity)
+        if entity_type == "lightning_bolt":
+            from world.lightning import power_lightning_rod
+            if power_lightning_rod(ctx.server, x, y, z):
+                await ctx.server.flush_redstone_output()
         try:
             from plugins.bridge import hook_entity_spawn
             hook_entity_spawn(ctx.server, entity.entity_id, entity_type, x, y, z)

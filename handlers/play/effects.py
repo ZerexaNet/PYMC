@@ -127,10 +127,12 @@ async def handle_use_item(conn, payload, server) -> bool:
         post(server, "item_interact_finish", (conn.x, conn.y, conn.z), conn)
     elif item_id == "minecraft:splash_potion":
         # 喷溅：以投掷者位置为中心，4 格内玩家按距离缩放时长（原版近似）
+        post(server, "projectile_shoot", (conn.x, conn.y + 1.52, conn.z), conn)
         await _splash(conn, server, potion_name, lingering=False)
         _consume_held(conn, inv, held)
     else:
         # 滞留：时长 1/4；药水云实体尚未实现，先按落点立即结算
+        post(server, "projectile_shoot", (conn.x, conn.y + 1.52, conn.z), conn)
         await _splash(conn, server, potion_name, lingering=True)
         _consume_held(conn, inv, held)
     await _sync_slot(conn)

@@ -1423,12 +1423,18 @@ def player_state_to_nbt(data: dict) -> dict:
         },
         "bukkit": {"lastKnownName": str(data.get("username", ""))},
     }
+    warnings = data.get("warden_spawn_tracker") or [0, 0, 0]
+    root["warden_spawn_tracker"] = dict(zip(_WARDEN_TRACKER_KEYS, (int(v) for v in warnings)))
     spawn = data.get("personal_spawn")
     if isinstance(spawn, (list, tuple)) and len(spawn) == 3:
         root["SpawnX"], root["SpawnY"], root["SpawnZ"] = (int(v) for v in spawn)
         root["SpawnDimension"] = "minecraft:overworld"
         root["SpawnForced"] = NbtByte(1)
     return root
+
+
+# WardenSpawnTracker.CODEC
+_WARDEN_TRACKER_KEYS = ("ticks_since_last_warning", "warning_level", "cooldown_ticks")
 
 
 def player_nbt_to_state(root: dict) -> dict:
@@ -1466,6 +1472,8 @@ def player_nbt_to_state(root: dict) -> dict:
         "inventory": {"slots": slots, "ender_chest": ender,
                       "selected_slot": int(root.get("SelectedItemSlot", 0)), "held_slot": 0},
         "personal_spawn": None,
+        "warden_spawn_tracker": [max(0, int((root.get("warden_spawn_tracker") or {}).get(key, 0)))
+                                 for key in _WARDEN_TRACKER_KEYS],
     }
     if all(k in root for k in ("SpawnX", "SpawnY", "SpawnZ")):
         state["personal_spawn"] = [int(root["SpawnX"]), int(root["SpawnY"]), int(root["SpawnZ"])]

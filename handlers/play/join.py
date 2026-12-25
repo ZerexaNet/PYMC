@@ -75,6 +75,10 @@ def _restore_player_state(conn: Connection, server, player_state: dict | None):
         conn.fire_ticks = int(player_state.get("fire_ticks", 0))
         conn.freeze_ticks = int(player_state.get("freeze_ticks", 0))
         conn.flying = bool(player_state.get("flying", False))
+        warnings = player_state.get("warden_spawn_tracker")
+        if warnings and any(warnings):
+            from world.sculk_shrieker import WardenSpawnTracker
+            conn.warden_spawn_tracker = WardenSpawnTracker(*(int(v) for v in warnings))
         slot = int(player_state.get("selected_slot", 0))
         conn.selected_hotbar_slot = slot if 0 <= slot < 9 else 0
         personal_spawn = player_state.get("personal_spawn")

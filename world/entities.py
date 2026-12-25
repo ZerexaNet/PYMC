@@ -667,6 +667,9 @@ class EntityManager:
                 if not entity.alive:
                     to_remove.append(entity.entity_id)
 
+        from .vibrations import entities_moved
+        entities_moved(self.server, self.entities.values())
+
         for entity_id in to_remove:
             self.remove_entity(entity_id)
 

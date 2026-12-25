@@ -43,11 +43,14 @@ def _piston_state(rng):
 
 def _sculk_state(rng):
     """Sculk sensors among the parts they drive."""
-    kind = rng.choice(("sculk_sensor", "sculk_sensor", "calibrated_sculk_sensor", "comparator", "comparator"))
+    kind = rng.choice(("sculk_sensor", "sculk_sensor", "calibrated_sculk_sensor", "comparator", "comparator",
+                       "sculk_shrieker"))
     if rng.random() < 0.5:
         return _piston_state(rng)
     if kind == "sculk_sensor":
         return S(kind)
+    if kind == "sculk_shrieker":
+        return S(kind, can_summon=rng.choice(("true", "false")))
     return S(kind, facing=rng.choice(HORIZ))
 
 
@@ -138,6 +141,7 @@ def _apply(w, op, a, b):
             for y in range(64, 64 + SIZE):
                 for z in range(SIZE):
                     w.engine.on_sculk_activate(x, y, z, *a)
+                    w.engine.on_shriek(x, y, z)
 
 
 def _final(script):
@@ -168,7 +172,7 @@ class SwitchDifferential(unittest.TestCase):
     def setUp(self):
         original = vibrations.post_block_events
         vibrations.post_block_events = \
-            lambda server, events: server.__dict__.setdefault("game_events", []).extend(events)
+            lambda server, events, actor=None: server.__dict__.setdefault("game_events", []).extend(events)
         self.addCleanup(setattr, vibrations, "post_block_events", original)
 
     def tearDown(self):
@@ -198,6 +202,8 @@ class SwitchDifferential(unittest.TestCase):
         self.assertEqual(len(py.entities), len(nat.entities), f"{label}, step {step}: primed TNT differs")
         events = [w.server.__dict__.pop("game_events", []) for w in worlds]
         self.assertEqual(*events, f"{label}, step {step}: game events differ")
+        responses = [[p for kind, p in w.engine.drain_pending_effects() if kind == "shrieker_respond"] for w in worlds]
+        self.assertEqual(*responses, f"{label}, step {step}: shrieker responses differ")
 
     def _scripts(self):
         for palette in (_piston_state, _random_state):

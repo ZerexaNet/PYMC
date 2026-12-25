@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 
-from .simple_interactions import _Use, _consume, _held, _set, _sound, _with
+from .simple_interactions import _Use, _consume, _event, _held, _set, _sound, _with
 
 LECTERN = "lectern"
 MENU = "minecraft:lectern"
@@ -138,7 +138,9 @@ async def place_book(conn, server, pos, state) -> None:
     container.items[0] = one
     container.extra["page"] = 0                     # LecternBlockEntity.setBook: page 0
     await _consume(conn)
-    await _set(server, *pos, _with(state, powered="false", has_book="true"))
+    placed = _with(state, powered="false", has_book="true")
+    await _set(server, *pos, placed)
+    _event(server, "block_change", pos, conn, placed)
     await _sound(server, pos, "item.book.put")
     _notify_comparators(server, pos)
 
@@ -172,7 +174,9 @@ async def remove_book(server, pos, container, viewers_to_close=True):
     from .editing import get_world_block
     state = get_world_block(server, *pos)
     if state is not None:
-        await _set(server, *pos, _with(state, powered="false", has_book="false"))
+        emptied = _with(state, powered="false", has_book="false")
+        await _set(server, *pos, emptied)
+        _event(server, "block_change", pos, None, emptied)
     _notify_comparators(server, pos)
     if viewers_to_close:
         for viewer in _viewers(server, pos):

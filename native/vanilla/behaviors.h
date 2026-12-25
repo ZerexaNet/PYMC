@@ -681,6 +681,27 @@ struct SculkSensor : Behavior {
     }
 };
 
+// SculkShriekerBlock (world/rs/blocks.py SculkShrieker)
+struct SculkShrieker : Behavior {
+    int self;
+    explicit SculkShrieker(int s) : self(s) {}
+    static void respond(Level& L, int st, Pos pos) { L.effect(FX_SHRIEKER_RESPOND, pos, prop_true(L, st, "can_summon") ? 1 : 0); }
+    bool shriek(Level& L, int st, Pos pos) override {
+        if (prop_true(L, st, "shrieking")) return false;
+        L.set_block(pos, L.table.with(st, "shrieking", true), UPDATE_CLIENTS);
+        L.schedule_tick(pos, self, 90);
+        return true;
+    }
+    void tick(Level& L, int st, Pos pos) override {
+        if (!prop_true(L, st, "shrieking")) return;
+        L.set_block(pos, L.table.with(st, "shrieking", false), UPDATE_ALL);
+        respond(L, st, pos);
+    }
+    void on_remove(Level& L, int st, Pos pos, int nw, bool) override {
+        if (prop_true(L, st, "shrieking") && !L.is_block(nw, self)) respond(L, st, pos);
+    }
+};
+
 // DaylightDetectorBlock.getSignal (world/rs/blocks.py DaylightDetector)
 struct DaylightDetector : Behavior {
     int get_signal(Level& L, int st, Pos, Dir) override { return L.table.prop_int(st, "power"); }
@@ -1967,6 +1988,7 @@ inline void build_registry(Level& L) {
     add(idx("daylight_detector"), new DaylightDetector());
     add(idx("sculk_sensor"), new SculkSensor(idx("sculk_sensor"), 30, false));
     add(idx("calibrated_sculk_sensor"), new SculkSensor(idx("calibrated_sculk_sensor"), 10, true));
+    add(idx("sculk_shrieker"), new SculkShrieker(idx("sculk_shrieker")));
     add(idx("lightning_rod"), new LightningRod(idx("lightning_rod")));
     for (const char* bulb : {"copper_bulb", "exposed_copper_bulb", "weathered_copper_bulb", "oxidized_copper_bulb",
                              "waxed_copper_bulb", "waxed_exposed_copper_bulb", "waxed_weathered_copper_bulb",

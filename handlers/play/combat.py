@@ -197,7 +197,7 @@ async def _interact_minecart(conn: Connection, server, cart, action_type: int):
         return
     if action_type == INTERACT_TYPE_ATTACK:
         from world.minecart import hurt_minecart
-        dropped = hurt_minecart(server, cart, get_attack_damage(conn), conn.gamemode == "creative")
+        dropped = hurt_minecart(server, cart, get_attack_damage(conn), conn.gamemode == "creative", conn)
         if dropped is not None:
             from handlers.play.entities import broadcast_entity_remove, broadcast_entity_spawn
             for item in dropped:
@@ -206,7 +206,7 @@ async def _interact_minecart(conn: Connection, server, cart, action_type: int):
         return
     if action_type == 0 and cart.container is None and not getattr(conn, "sneaking", False):
         from world.minecart import mount
-        if mount(cart, conn):
+        if mount(cart, conn, server):
             from handlers.play.entities import broadcast_passengers
             await broadcast_passengers(server, cart)
         return

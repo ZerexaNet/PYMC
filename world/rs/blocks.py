@@ -1032,6 +1032,34 @@ class SculkSensor(Block):
         return level.sculk_frequency.get(pos, 0) if prop(state, "sculk_sensor_phase") == "active" else 0
 
 
+class SculkShrieker(Block):
+    """SculkShriekerBlock: shrieks for 90 ticks, then responds (also when removed while shrieking).
+    Who may start it, the warnings and the response are in world/sculk_shrieker.py."""
+
+    name = "minecraft:sculk_shrieker"
+    SHRIEKING_TICKS = 90
+
+    def shriek(self, level, state, pos) -> bool:
+        if prop(state, "shrieking") == "true":
+            return False
+        level.set_block(pos, with_props(state, shrieking="true"), UPDATE_CLIENTS)
+        level.schedule_tick(pos, self.name, self.SHRIEKING_TICKS)
+        return True
+
+    @staticmethod
+    def _respond(level, state, pos):
+        level.effects.append(("shrieker_respond", {"pos": pos, "can_summon": prop(state, "can_summon") == "true"}))
+
+    def tick(self, level, state, pos):
+        if prop(state, "shrieking") == "true":
+            level.set_block(pos, with_props(state, shrieking="false"), UPDATE_ALL)
+            self._respond(level, state, pos)
+
+    def on_remove(self, level, state, pos, new, moved):
+        if prop(state, "shrieking") == "true" and name_of(new) != self.name:
+            self._respond(level, state, pos)
+
+
 class DaylightDetector(Block):
     """DaylightDetectorBlock.getSignal: the power property, on every side. The power itself
     is set by world/daylight_detector.py (sky light and the sun, every 20 ticks)."""
@@ -2334,7 +2362,7 @@ def build_registry() -> dict:
               PistonHead(), MovingPistonBlock(), Cactus(), SugarCane(), Bamboo(), BambooSapling(), Vine(),
               SculkSensor("minecraft:sculk_sensor", 30, False),
               SculkSensor("minecraft:calibrated_sculk_sensor", 10, True),
-              DaylightDetector(), LightningRod(), *(CopperBulb(name) for name in COPPER_BULBS)):
+              SculkShrieker(), DaylightDetector(), LightningRod(), *(CopperBulb(name) for name in COPPER_BULBS)):
         add(b)
     for head, (body, _) in GROWING_PLANTS.items():
         add(GrowingPlant(head, head))

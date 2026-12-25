@@ -104,6 +104,11 @@ class _Level:
         if set_world_block(self.server, x, y, z, state, flags=flags, by_player=False) and flags & 2:
             self.changes.append((x, y, z, state))
 
+    def changed(self, x, y, z, state) -> None:
+        """Level.gameEvent(BLOCK_CHANGE), for the few blocks that send it when they change by themselves"""
+        from .vibrations import post_at_block
+        post_at_block(self.server, "block_change", (x, y, z), None, state)
+
     def raw_brightness(self, x, y, z) -> int:
         """Level.getRawBrightness(pos, 0): max(sky, block) light."""
         from .spawning import _light_at
@@ -229,6 +234,7 @@ def _sweet_berry_tick(level: _Level, state, x, y, z, rng) -> None:
     age = int(_name_props(state)[1].get("age", "0"))
     if age < 3 and rng.randrange(5) == 0 and level.raw_brightness(x, y + 1, z) >= 9:
         level.set(x, y, z, _with(state, age=str(age + 1)), UPDATE_CLIENTS)
+        level.changed(x, y, z, _with(state, age=str(age + 1)))
 
 
 # ---------------------------------------------------------------- tall plants (2a-2)
@@ -474,6 +480,7 @@ def turn_to_dirt(level: _Level, x, y, z) -> None:
     """FarmBlock.turnToDirt (setBlockAndUpdate). A crop on top can no longer stay
     (CropBlock.mayPlaceOn needs farmland) and breaks with its drops."""
     level.set(x, y, z, _default("minecraft:dirt"), UPDATE_ALL)
+    level.changed(x, y, z, _default("minecraft:dirt"))
     above = level.get(x, y + 1, z)
     if _name_props(above)[0] in _FARMLAND_ONLY:
         _destroy(level, x, y + 1, z, above)

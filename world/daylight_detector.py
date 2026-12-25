@@ -186,6 +186,8 @@ class DaylightDetectorBehavior:
         from .rs.core import with_props
         flipped = with_props(state, inverted="false" if props.get("inverted") == "true" else "true")
         set_world_block(server, x, y, z, flipped, flags=2, by_player=False)
+        from .vibrations import post_at_block
+        post_at_block(server, "block_change", (x, y, z), conn, flipped)
         final = update_signal_strength(server, x, y, z, flipped, server.__dict__.get("_daylight_stamp", 0)) or flipped
         from handlers.play.blocks import _broadcast_block_change
         await _broadcast_block_change(server, x, y, z, final)
