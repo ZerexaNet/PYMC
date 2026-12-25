@@ -182,6 +182,8 @@ async def explode(server, x: float, y: float, z: float, power: float = 4.0,
     from handlers.play.blocks import _broadcast_multi_block_changes
     from .editing import _get_block_from_cache, _save_dirty_chunks, _set_block_in_cache
 
+    from .vibrations import post
+    post(server, "explode", (x, y, z), source)
     mob_griefing = server.gamerules.get("mobGriefing", True) if hasattr(server, "gamerules") else True
     from_creeper = getattr(source, "mob_type", None) == "creeper"
     destroy = destroy_blocks and (mob_griefing or not from_creeper)

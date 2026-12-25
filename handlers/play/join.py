@@ -662,6 +662,8 @@ async def _damage_player(conn: Connection, amount: float, reason: str, server):
     conn.last_damage_reason = reason
     await _send_update_health(conn)
     await _broadcast_damage_event(conn, server, damage_type)
+    from world.vibrations import post
+    post(server, "entity_damage", (conn.x, conn.y, conn.z), conn)
 
     if conn.health > 0:
         return
@@ -676,6 +678,8 @@ async def _kill_player(conn: Connection, server, death_message):
     conn.health = 0.0
     conn._dead = True
     conn.fire_ticks = 0
+    from world.vibrations import post
+    post(server, "entity_die", (conn.x, conn.y, conn.z), conn)
     from handlers.play.effects import clear_effects
     await clear_effects(conn)   # 死亡清除全部药水效果 (原版)
 

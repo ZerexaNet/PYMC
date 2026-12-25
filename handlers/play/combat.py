@@ -247,8 +247,11 @@ def damage_mob(server, entity, amount: float, source=None) -> bool:
         entity.invulnerable_ticks = 20
     entity.health -= float(amount)
     entity.metadata["health"] = entity.health
+    from world.vibrations import post
+    post(server, "entity_damage", (entity.x, entity.y, entity.z), entity)
     if entity.health > 0:
         return False
+    post(server, "entity_die", (entity.x, entity.y, entity.z), entity)
 
     profile = getattr(entity, "profile", {})
 

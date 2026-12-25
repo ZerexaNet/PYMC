@@ -83,12 +83,15 @@ def strike_target(server, x: float, y: float, z: float, now: int = 0) -> tuple[f
 
 
 def power_lightning_rod(server, bolt_x: float, bolt_y: float, bolt_z: float) -> bool:
-    """LightningBolt.powerLightningRod: the block at getStrikePosition (just under the bolt).
+    """LightningBolt.tick: the lightning_strike game event and powerLightningRod, both at the block
+    at getStrikePosition (just under the bolt).
     True if it was a lightning rod."""
     if getattr(server, "world_storage", None) is None:
         return False
     from .editing import get_world_block
     x, y, z = math.floor(bolt_x), math.floor(bolt_y - 1.0e-6), math.floor(bolt_z)
+    from .vibrations import post_at_block
+    post_at_block(server, "lightning_strike", (x, y, z))         # LightningBolt.tick
     if _name(get_world_block(server, x, y, z)) != ROD:
         return False
     engine = getattr(server, "redstone_engine", None)

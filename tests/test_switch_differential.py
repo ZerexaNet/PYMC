@@ -2,7 +2,7 @@
 
 For each switch setting, random circuits run step by step on the Python
 reference engine and on the native C++ engine and must stay block-for-block
-identical (and spawn the same primed TNT).  Each switch must also really act:
+identical (spawn the same primed TNT, send the same game events).  Each switch must also really act:
 with it off, some circuits end differently from the same circuits with every
 switch at its vanilla default.
 """
@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from rs_harness import World, S  # noqa: E402
 from test_native_engine import HAVE_NATIVE, _random_state, _snapshot, HORIZ, ALL6  # noqa: E402
-from world import tech_features  # noqa: E402
+from world import tech_features, vibrations  # noqa: E402
 
 SIZE = 5
 
@@ -39,6 +39,27 @@ def _piston_state(rng):
     if kind in ("rail", "powered_rail", "detector_rail"):
         return S(kind, shape=rng.choice(("north_south", "east_west")))
     return S(kind)
+
+
+def _sculk_state(rng):
+    """Sculk sensors among the parts they drive."""
+    kind = rng.choice(("sculk_sensor", "sculk_sensor", "calibrated_sculk_sensor", "comparator", "comparator"))
+    if rng.random() < 0.5:
+        return _piston_state(rng)
+    if kind == "sculk_sensor":
+        return S(kind)
+    return S(kind, facing=rng.choice(HORIZ))
+
+
+def _sculk_script(seed):
+    """Random circuits where some steps are a vibration arriving at every sensor."""
+    rng = random.Random(seed)
+    script = []
+    for op in _script(seed, _sculk_state):
+        script.append(op)
+        if rng.random() < 0.3:
+            script.append(("sculk", (rng.randint(1, 15), rng.randint(1, 15)), None))
+    return script
 
 
 def _script(seed, palette):
@@ -112,6 +133,11 @@ def _apply(w, op, a, b):
         w.poke(*a, b)
     elif op == "use":
         w.use(*a)
+    elif op == "sculk":
+        for x in range(SIZE):
+            for y in range(64, 64 + SIZE):
+                for z in range(SIZE):
+                    w.engine.on_sculk_activate(x, y, z, *a)
 
 
 def _final(script):
@@ -138,6 +164,12 @@ class SwitchDifferential(unittest.TestCase):
     # PYMC_SWITCH_SEEDS=200 for a deep run; the default keeps the full suite quick
     SEEDS = int(os.environ.get("PYMC_SWITCH_SEEDS", "20"))
 
+    def setUp(self):
+        original = vibrations.post_block_events
+        vibrations.post_block_events = \
+            lambda server, events: server.__dict__.setdefault("game_events", []).extend(events)
+        self.addCleanup(setattr, vibrations, "post_block_events", original)
+
     def tearDown(self):
         tech_features.reset()
 
@@ -163,6 +195,8 @@ class SwitchDifferential(unittest.TestCase):
             diffs = [(i, name_of(x), name_of(y)) for i, (x, y) in enumerate(zip(a, b)) if x != y][:5]
             self.fail(f"{label}, step {step}: blocks differ {diffs}")
         self.assertEqual(len(py.entities), len(nat.entities), f"{label}, step {step}: primed TNT differs")
+        events = [w.server.__dict__.pop("game_events", []) for w in worlds]
+        self.assertEqual(*events, f"{label}, step {step}: game events differ")
 
     def _scripts(self):
         for palette in (_piston_state, _random_state):
@@ -197,6 +231,10 @@ class SwitchDifferential(unittest.TestCase):
                 tech_features.set_value(key, False)
             tech_features.set_value("max-chained-neighbor-updates", 16)
             self._lockstep(_script(seed, _piston_state), f"all off seed {seed}")
+
+    def test_sculk_sensors(self):
+        for seed in range(self.SEEDS * 4):
+            self._lockstep(_sculk_script(seed), f"sculk seed {seed}")
 
     def test_switch_flipped_mid_run(self):
         """/techrule at runtime: both engines pick the new value up at the same step."""

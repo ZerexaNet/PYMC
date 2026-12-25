@@ -365,6 +365,7 @@ class PistonBase(Block):
                 return False
             level.set_block(pos, with_props(state, extended="true"), UPDATE_MOVE_BY_PISTON | UPDATE_ALL)
             level.effects.append(("sound", {"pos": pos, "sound": "minecraft:block.piston.extend", "pitch": 0.75}))
+            level.game_event(pos, "block_activate")
             return True
 
         # retract (1) / fast retract without pulling (2)
@@ -398,6 +399,7 @@ class PistonBase(Block):
         else:
             level.remove_block(front)
         level.effects.append(("sound", {"pos": pos, "sound": "minecraft:block.piston.contract", "pitch": 0.6}))
+        level.game_event(pos, "block_deactivate")
         return True
 
     def move_blocks(self, level, pos, facing, extending) -> bool:
@@ -436,6 +438,7 @@ class PistonBase(Block):
             state = level.get(p)
             level.drop_resources(state, p)
             level.set_block(p, AIR, UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE)
+            level.game_event(p, "block_destroy", state)
             removed_states.append(state)
         for k in range(len(to_push) - 1, -1, -1):
             source = to_push[k]
