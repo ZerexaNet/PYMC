@@ -1,0 +1,170 @@
+"""Right clicks on mobs, and spawn eggs (vanilla 1.21.1 Mob.interact, Animal/Cow/Sheep.mobInteract, SpawnEggItem)."""
+
+from __future__ import annotations
+
+import random
+
+from world import animals
+
+SOUND_PLAYERS = 7
+_rng = random.Random()
+
+
+def _held(conn, hand: int):
+    from world.buckets import held_slot
+    inventory = getattr(conn, "inventory_obj", None)
+    stack = inventory.get_slot(held_slot(conn, hand)) if inventory is not None else None
+    return None if stack is None or stack.is_empty else stack
+
+
+async def _consume(conn, server, hand: int) -> None:
+    """ItemStack.consume(1): not in creative."""
+    from handlers.play.item_use import _sync_inventory
+    from world.buckets import held_slot
+    if conn.gamemode == "creative":
+        return
+    slot = held_slot(conn, hand)
+    stack = conn.inventory_obj.get_slot(slot)
+    stack.count -= 1
+    if stack.count <= 0:
+        conn.inventory_obj.set_slot(slot, None)
+    await _sync_inventory(conn, server)
+
+
+async def interact(conn, server, mob, hand: int) -> bool:
+    """True when the click did something."""
+    stack = _held(conn, hand)
+    if stack is None or mob.health <= 0:
+        return False
+    done = await _use(conn, server, mob, hand, stack)
+    if done:
+        from world.vibrations import post
+        post(server, "entity_interact", (mob.x, mob.y, mob.z), conn)
+    return done
+
+
+async def _use(conn, server, mob, hand: int, stack) -> bool:
+    if stack.item_id.endswith("_spawn_egg"):
+        return await _spawn_child(conn, server, mob, hand, stack)
+    if mob.animal is None:
+        return False
+    if mob.mob_type == "cow" and stack.item_id == "minecraft:bucket" and mob.age >= 0:
+        return await _milk(conn, server, mob, hand)
+    if mob.mob_type == "sheep" and stack.item_id == "minecraft:shears":
+        return await _shear(conn, server, mob, hand, stack)
+    if animals.is_food(mob, stack.item_id):
+        if mob.age == 0 and mob.in_love <= 0:
+            await _consume(conn, server, hand)
+            animals.fall_in_love(mob, conn, server)
+            await _swing(conn, server, hand)
+            return True
+        if mob.age < 0:                         # the client shows the particles itself
+            await _consume(conn, server, hand)
+            animals.age_up(mob, animals.feeding_seconds(mob.age), True)
+            return True
+    if mob.mob_type == "sheep":
+        return await _dye(conn, server, mob, hand, stack)
+    return False
+
+
+async def _swing(conn, server, hand: int) -> None:
+    """The client cannot tell that feeding worked, so the server moves the arm (InteractionResult.SUCCESS)."""
+    from protocol.data_types import write_ubyte, write_varint
+    from protocol.packet_map import get_clientbound_packet
+    for player in server.get_online_players():
+        if player is conn or conn.entity_id in player.tracked_players:
+            pid = get_clientbound_packet(player.protocol_version, "animation")
+            if pid is not None:
+                await player.send_packet(pid, write_varint(conn.entity_id) + write_ubyte(3 if hand == 1 else 0))
+
+
+async def _milk(conn, server, mob, hand: int) -> bool:
+    from world.buckets import _exchange
+    from world.inventory import ItemStack
+    await animals.play_sound(server, mob, "entity.cow.milk", 1.0, 1.0, SOUND_PLAYERS, exclude=conn)
+    await _exchange(conn, server, hand, ItemStack("minecraft:milk_bucket", 1))
+    return True
+
+
+async def _shear(conn, server, mob, hand: int, stack) -> bool:
+    if mob.sheared or mob.age < 0:
+        return False
+    from handlers.play.entities import broadcast_entity_spawn
+    from handlers.play.item_use import _sync_inventory
+    from world.buckets import held_slot
+    from world.item_properties import damage_held_item, damage_item
+    from world.vibrations import post
+    await animals.play_sound(server, mob, "entity.sheep.shear", 1.0, 1.0, SOUND_PLAYERS)
+    mob.sheared = True
+    for _ in range(1 + _rng.randrange(3)):
+        item = server.entity_manager.create_item(mob.x, mob.y + 1.0, mob.z, f"minecraft:{mob.color}_wool", 1)
+        item.pickup_delay = 10
+        item.vx = (_rng.random() - _rng.random()) * 0.1
+        item.vy = _rng.random() * 0.05
+        item.vz = (_rng.random() - _rng.random()) * 0.1
+        await broadcast_entity_spawn(server, item)
+    post(server, "shear", (mob.x, mob.y, mob.z), conn)
+    if conn.gamemode != "creative":
+        if hand == 0:
+            await damage_held_item(conn, server)
+        else:
+            if damage_item(stack, 1):
+                conn.inventory_obj.set_slot(held_slot(conn, hand), None)
+            await _sync_inventory(conn, server)
+    return True
+
+
+async def _dye(conn, server, mob, hand: int, stack) -> bool:
+    """DyeItem.interactLivingEntity"""
+    from world.workstations import dye_color
+    color = dye_color(stack.item_id)
+    if color is None or mob.sheared or mob.color == color:
+        return False
+    await animals.play_sound(server, mob, "item.dye.use", 1.0, 1.0, SOUND_PLAYERS, exclude=conn)
+    mob.color = color
+    await _consume(conn, server, hand)
+    return True
+
+
+# ---------------------------------------------------------------- spawn eggs
+
+def _egg_type(item_id: str) -> str | None:
+    """The mob of a spawn egg, or None when PyMC does not have that mob."""
+    from world.entities import MOB_PROFILES
+    name = item_id.split(":")[-1]
+    kind = name[:-len("_spawn_egg")] if name.endswith("_spawn_egg") else None
+    return kind if kind in MOB_PROFILES else None
+
+
+async def _spawn_child(conn, server, mob, hand: int, stack) -> bool:
+    """SpawnEggItem.spawnOffspringFromSpawnEgg"""
+    if mob.animal is None or _egg_type(stack.item_id) != mob.mob_type:
+        return False
+    from handlers.play.entities import broadcast_entity_spawn
+    child = animals.offspring(mob, mob, server)
+    server.entity_manager.add_entity(child)
+    await broadcast_entity_spawn(server, child)
+    await _consume(conn, server, hand)
+    return True
+
+
+async def use_spawn_egg(conn, server, hand: int, pos, face: int, state: int) -> bool:
+    """SpawnEggItem.useOn. True: the item is a spawn egg, the click is used up."""
+    stack = _held(conn, hand)
+    if stack is None or not stack.item_id.endswith("_spawn_egg"):
+        return False
+    from world.buckets import _beside, _may_interact
+    kind = _egg_type(stack.item_id)
+    if kind is None or not _may_interact(conn, server, pos):
+        return True
+    from handlers.play.entities import broadcast_entity_spawn
+    from world.entities import _is_passable
+    from world.vibrations import post
+    x, y, z = pos if _is_passable(state) else _beside(pos, face)
+    mob = server.entity_manager.create_mob(x + 0.5, float(y), z + 0.5, kind)
+    mob.yaw = _rng.random() * 360.0 - 180.0
+    animals.finalize_spawn(mob, _rng)
+    await broadcast_entity_spawn(server, mob)
+    await _consume(conn, server, hand)
+    post(server, "entity_place", tuple(v + 0.5 for v in pos), conn)
+    return True

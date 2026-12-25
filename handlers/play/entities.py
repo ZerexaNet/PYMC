@@ -133,7 +133,7 @@ async def _send_generic_entity_spawn(conn: Connection, entity):
 
 def build_mob_data(mob) -> bytes:
     """Set Entity Data: Entity 0 and 2-5, LivingEntity 9 (health, 1.0 for the client until it is told),
-    Sheep 17."""
+    AgeableMob 16 (baby), Sheep 17."""
     from protocol.data_types import write_float
     from protocol.text import component_to_nbt
     from world.entity_nbt import _DYES, name_component
@@ -146,6 +146,8 @@ def build_mob_data(mob) -> bytes:
     for index, value in ((3, mob.custom_name_visible), (4, mob.silent), (5, mob.no_gravity)):
         out += write_ubyte(index) + write_varint(8) + write_boolean(value)
     out += write_ubyte(9) + write_varint(3) + write_float(mob.health)
+    if mob.animal is not None:
+        out += write_ubyte(16) + write_varint(8) + write_boolean(mob.age < 0)
     if mob.mob_type == "sheep":
         out += write_ubyte(17) + write_varint(0) + write_ubyte(_DYES.index(mob.color) | (0x10 if mob.sheared else 0))
     return bytes(out + write_ubyte(0xFF))
@@ -165,7 +167,7 @@ async def sync_mob_state(server):
     players = None
     for mob in server.entity_manager.of_kind("mob"):
         state = (mob.health, mob.custom_name, mob.custom_name_visible, mob.silent, mob.no_gravity, mob.glowing,
-                 mob.sheared, mob.color, mob.attributes_version)
+                 mob.sheared, mob.color, mob.age < 0, mob.attributes_version)
         if state == getattr(mob, "_sent_state", None):
             continue
         mob._sent_state = state

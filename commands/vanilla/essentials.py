@@ -1149,6 +1149,9 @@ def register(manager):
                 except (ValueError, OverflowError):
                     return await ctx.fail(translate("commands.summon.failed"))
                 entity.x, entity.y, entity.z = x, y, z
+            else:
+                from world.animals import finalize_spawn
+                finalize_spawn(entity)
             if any(entity.uuid_value == mob.uuid_value for mob in manager_.of_kind("mob")):
                 return await ctx.fail(translate("commands.summon.failed.uuid"))
             manager_.add_entity(entity)

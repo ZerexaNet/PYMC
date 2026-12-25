@@ -55,6 +55,7 @@ SUPPLIERS = {
     "pig": _MOB | {"generic.max_health": 10.0, "generic.movement_speed": 0.25},
     "cow": _MOB | {"generic.max_health": 10.0, "generic.movement_speed": 0.20000000298023224},
     "sheep": _MOB | {"generic.max_health": 8.0, "generic.movement_speed": 0.23000000417232513},
+    "chicken": _MOB | {"generic.max_health": 4.0, "generic.movement_speed": 0.25},
     "zombie": _MONSTER | {"generic.follow_range": 35.0, "generic.movement_speed": 0.23000000417232513,
                           "generic.attack_damage": 3.0, "generic.armor": 2.0, "zombie.spawn_reinforcements": None},
     "skeleton": _MONSTER | {"generic.movement_speed": 0.25},

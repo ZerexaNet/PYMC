@@ -32,6 +32,7 @@ MOB_TYPE_IDS = {
     "skeleton": 4,
     "creeper": 5,
     "spider": 6,
+    "chicken": 0,           # same stroll as a pig
 }
 
 
