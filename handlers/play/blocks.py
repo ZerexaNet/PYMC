@@ -637,6 +637,10 @@ async def _use_item_on(conn: Connection, server, hand: int,
         return
 
     target_name, _ = STATE_ID_TO_BLOCK.get(target_block, ("minecraft:air", {}))
+    from world.advancement_triggers import fire
+    from world.buckets import held_slot
+    used = conn.inventory_obj.get_slot(held_slot(conn, hand)) if getattr(conn, "inventory_obj", None) else None
+    used = None if used is None else used.copy()
 
     # 1. Check redstone component interaction (levers, buttons, etc.)
     if target_block and server.redstone_engine:
@@ -763,6 +767,7 @@ async def _use_item_on(conn: Connection, server, hand: int,
     if not changed_chunks:
         await _reject()
         return
+    fire(conn, "placed_block", server, item=used, pos=(place_x, place_y, place_z))
     from world.vibrations import post_at_block
     post_at_block(server, "block_place", (place_x, place_y, place_z), conn, block_state)
     if server.redstone_engine:

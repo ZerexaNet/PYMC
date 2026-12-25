@@ -272,6 +272,13 @@ def smithing_result(template, base, addition):
 
 
 def _take_smithing(conn, container) -> None:
+    template, _, addition = container.items[:3]
+    for kind, recipe in _smithing_recipes():
+        if kind == "trim" and not _empty(template) and template.item_id in recipe["template"] \
+                and not _empty(addition) and addition.item_id in recipe["addition"]:
+            from .advancement_triggers import fire
+            fire(conn, "recipe_crafted", recipe=recipe["id"] if ":" in recipe["id"] else "minecraft:" + recipe["id"])
+            break
     for slot in range(3):
         stack = container.items[slot]
         if not _empty(stack):

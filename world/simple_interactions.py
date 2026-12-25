@@ -153,6 +153,14 @@ class _Use(BlockBehavior):
         return True
 
 
+def _item_used(conn, server, pos, item_id: str) -> None:
+    """The item_used_on_block criterion: the block took the item (useItemOn / Item.useOn). Opening or
+    editing a block with something in the hand (useWithoutItem) is not that. Call it after the change."""
+    from .advancement_triggers import fire
+    from .inventory import ItemStack
+    fire(conn, "item_used_on_block", server, item=ItemStack(item_id, 1), pos=pos)
+
+
 # ---------------------------------------------------------------- flower pots
 
 def _pot_contents():
@@ -315,6 +323,7 @@ class Beehive(_Use):
         held = _held(conn)
         if props.get("honey_level") != "5" or held is None:
             return False
+        used = held.item_id
         if held.item_id == "minecraft:shears":
             await _sound(server, (x, y, z), "block.beehive.shear")
             await _pop(server, x, y, z, _item("honeycomb", 3))
@@ -327,6 +336,7 @@ class Beehive(_Use):
         else:
             return False
         await _set(server, x, y, z, _with(state, honey_level="0"))
+        _item_used(conn, server, (x, y, z), used)
         return True
 
 
@@ -406,6 +416,7 @@ class RespawnAnchor(_Use):
         _event(server, "block_change", (x, y, z), conn, charged)
         await _consume(conn)
         await _sound(server, (x, y, z), "block.respawn_anchor.charge")
+        _item_used(conn, server, (x, y, z), "minecraft:glowstone")
         return True
 
 

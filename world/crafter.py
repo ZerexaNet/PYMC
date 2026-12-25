@@ -307,6 +307,10 @@ async def craft(server, pos) -> None:
     state = _with(state, crafting="true")
     await _set(server, *pos, state)
     leftovers = remaining_items(container)
+    from .advancement_triggers import fire
+    for player in server.get_online_players():
+        if max(abs(player.x - pos[0] - 0.5), abs(player.y - pos[1] - 0.5), abs(player.z - pos[2] - 0.5)) <= 8.5:
+            fire(player, "crafter_recipe_crafted", server, recipe=result.item_id)     # one recipe per result here
     await _dispense(server, pos, state, result)
     for stack in leftovers:
         await _dispense(server, pos, state, stack)

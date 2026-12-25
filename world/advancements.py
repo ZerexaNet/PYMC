@@ -1,16 +1,12 @@
 # ============================================================
 # PyMC - advancements (进度, 1.12+)
 #
-# Since 1.12 the achievements of 1.11 are advancements: a tree of goals
-# that each have criteria. A player's progress lives in
-# world/advancements/<uuid>.json (criterion name -> epoch milliseconds when it
-# was obtained) and is sent to the client with the "advancements" packet.
+# All 122 vanilla 1.21.1 advancements with a display, from world/data/advancements.json
+# (tools/gen_advancement_data.py). world/advancement_triggers.py decides when a criterion is met.
 #
-# Criteria are "inventory_changed": a criterion is obtained when the player's
-# inventory holds one of its items. The check runs every few ticks.
-#
-# The tree is a subset of the vanilla "story" branch. Titles and descriptions
-# are vanilla translation keys, so the client shows its own localized text.
+# A player's progress lives in world/advancements/<uuid>.json in the vanilla format. The client
+# gets the advancements that are visible to this player (AdvancementVisibilityEvaluator), at the
+# places TreeNodePosition computes; it shows the toast itself when one is completed.
 # ============================================================
 
 from __future__ import annotations
@@ -18,110 +14,178 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from time import time
 
 from protocol.data_types import (write_boolean, write_float, write_int, write_long,
                                  write_string, write_varint)
-from protocol.text import encode_component, translate
+from protocol.text import encode_component, player_name, translate
 
 logger = logging.getLogger("PyMC.进度")
 
 NAMESPACE = "minecraft:"
-CHECK_INTERVAL = 20             # ticks between inventory checks
+CHECK_INTERVAL = 20             # ticks between inventory and location checks
 PROTOCOL_1_21_1 = 767           # the packet layout below is the 1.21.1 one
-FRAME_TASK, FRAME_CHALLENGE, FRAME_GOAL = 0, 1, 2
-_BACKGROUND_STONE = "minecraft:textures/gui/advancements/backgrounds/stone.png"
+FRAMES = ("task", "challenge", "goal")
+_COLORS = {"task": "green", "challenge": "dark_purple", "goal": "green"}
+_DATE = "%Y-%m-%d %H:%M:%S %z"
+# criteria of PyMC before the vanilla data was used -> the vanilla one
+_OLD_CRITERIA = {("adventure/enchant_item", "enchanted_item"): ("story/enchant_item", "enchanted_item"),
+                 ("adventure/kill_a_mob", "killed_mob"): ("adventure/kill_a_mob", "minecraft:zombie")}
 
 
-@dataclass(frozen=True)
+@dataclass(eq=False)
 class Advancement:
     key: str                                  # "story/root" (without namespace)
-    icon: str                                 # item id shown on the tab
-    criteria: dict                            # criterion name -> item ids that obtain it
+    parent: str | None
+    title: dict                               # text components
+    description: dict
+    icon: dict                                # {"id": ..., "count": ..., "components": ...}
+    criteria: dict                            # criterion name -> (trigger, conditions)
     requirements: tuple                       # AND of OR-groups of criterion names
-    parent: str | None = None
-    frame: int = FRAME_TASK
-    x: float = 0.0
-    y: float = 0.0
+    frame: str = "task"
     background: str | None = None
     toast: bool = True
+    announce: bool = True
     hidden: bool = False
-    children: list = field(default_factory=list, compare=False)
+    telemetry: bool = False
+    experience: int = 0
+    x: float = 0.0
+    y: float = 0.0
+    children: list = field(default_factory=list, repr=False)
 
     @property
     def id(self) -> str:
         return NAMESPACE + self.key
 
-    @property
-    def title_key(self) -> str:
-        return "advancements." + self.key.replace("/", ".") + ".title"
 
-    @property
-    def description_key(self) -> str:
-        return "advancements." + self.key.replace("/", ".") + ".description"
+def _load_all() -> tuple[Advancement, ...]:
+    raw = json.loads((Path(__file__).resolve().parent / "data" / "advancements.json").read_text(encoding="utf-8"))
+    out = []
+    for key, entry in raw.items():
+        display = entry["display"]
+        out.append(Advancement(
+            key, entry.get("parent"), display["title"], display["description"], display["icon"],
+            {name: (c["trigger"], c["conditions"]) for name, c in entry["criteria"].items()},
+            tuple(tuple(group) for group in entry["requirements"]), display.get("frame", "task"),
+            display.get("background"), display.get("show_toast", True), display.get("announce_to_chat", True),
+            display.get("hidden", False), entry.get("sends_telemetry_event", False),
+            entry.get("rewards", {}).get("experience", 0)))
+    return tuple(out)
 
 
-def _adv(key, icon, criteria, requirements=None, parent=None, **kw) -> Advancement:
-    if requirements is None:
-        requirements = tuple((name,) for name in criteria)   # every criterion is needed
-    return Advancement(key, icon, {n: tuple(i) for n, i in criteria.items()},
-                       tuple(tuple(g) for g in requirements), parent, **kw)
+class _Position:
+    """TreeNodePosition: the places in the advancement screen."""
+
+    def __init__(self, adv: Advancement, parent, previous, index: int, depth: int):
+        self.adv, self.parent, self.previous, self.index, self.x = adv, parent, previous, index, depth
+        self.ancestor, self.thread, self.children = self, None, []
+        self.y, self.mod, self.change, self.shift = -1.0, 0.0, 0.0, 0.0
+        for child in adv.children:
+            self.children.append(_Position(child, self, self.children[-1] if self.children else None,
+                                           len(self.children) + 1, depth + 1))
+
+    def first_walk(self) -> None:
+        if not self.children:
+            self.y = self.previous.y + 1.0 if self.previous is not None else 0.0
+            return
+        default = self.children[0]
+        for child in self.children:
+            child.first_walk()
+            default = child.apportion(default)
+        self.execute_shifts()
+        middle = (self.children[0].y + self.children[-1].y) / 2.0
+        if self.previous is not None:
+            self.y = self.previous.y + 1.0
+            self.mod = self.y - middle
+        else:
+            self.y = middle
+
+    def second_walk(self, shift: float, lowest: float) -> float:
+        self.y += shift
+        lowest = min(lowest, self.y)
+        for child in self.children:
+            lowest = child.second_walk(shift + self.mod, lowest)
+        return lowest
+
+    def third_walk(self, shift: float) -> None:
+        self.y += shift
+        for child in self.children:
+            child.third_walk(shift)
+
+    def execute_shifts(self) -> None:
+        shift = change = 0.0
+        for child in reversed(self.children):
+            child.y += shift
+            child.mod += shift
+            change += child.change
+            shift += child.shift + change
+
+    def first(self):
+        return self.thread or (self.children[0] if self.children else None)
+
+    def last(self):
+        return self.thread or (self.children[-1] if self.children else None)
+
+    def apportion(self, default):
+        if self.previous is None:
+            return default
+        inner = outer = self
+        other, first = self.previous, self.parent.children[0]
+        shift_inner = shift_outer = self.mod
+        shift_other, shift_first = other.mod, first.mod
+        while other.last() is not None and inner.first() is not None:
+            other, inner, first, outer = other.last(), inner.first(), first.first(), outer.last()
+            outer.ancestor = self
+            move = other.y + shift_other - (inner.y + shift_inner) + 1.0
+            if move > 0.0:
+                source = other.ancestor if other.ancestor in self.parent.children else default
+                source.move_subtree(self, move)
+                shift_inner += move
+                shift_outer += move
+            shift_other += other.mod
+            shift_inner += inner.mod
+            shift_first += first.mod
+            shift_outer += outer.mod
+        if other.last() is not None and outer.last() is None:
+            outer.thread = other.last()
+            outer.mod += shift_other - shift_outer
+        else:
+            if inner.first() is not None and first.first() is None:
+                first.thread = inner.first()
+                first.mod += shift_inner - shift_first
+            default = self
+        return default
+
+    def move_subtree(self, node, move: float) -> None:
+        between = node.index - self.index
+        if between:
+            node.change -= move / between
+            self.change += move / between
+        node.shift += move
+        node.y += move
+        node.mod += move
+
+    def finish(self) -> None:
+        self.adv.x, self.adv.y = float(self.x), self.y
+        for child in self.children:
+            child.finish()
 
 
-ADVANCEMENTS: tuple[Advancement, ...] = (
-    _adv("story/root", "minecraft:grass_block",
-         {"crafting_table": ("minecraft:crafting_table",)},
-         parent=None, background=_BACKGROUND_STONE, toast=False, x=0.0, y=0.0),
-    _adv("story/mine_stone", "minecraft:wooden_pickaxe",
-         {"get_stone": ("minecraft:cobblestone",)},
-         parent="story/root", x=1.0, y=0.0),
-    _adv("story/upgrade_tools", "minecraft:stone_pickaxe",
-         {"stone_pickaxe": ("minecraft:stone_pickaxe",)},
-         parent="story/mine_stone", x=2.0, y=0.0),
-    _adv("story/smelt_iron", "minecraft:iron_ingot",
-         {"iron": ("minecraft:iron_ingot",)},
-         parent="story/upgrade_tools", x=3.0, y=0.0),
-    _adv("story/obtain_armor", "minecraft:iron_chestplate",
-         {"iron_helmet": ("minecraft:iron_helmet",),
-          "iron_chestplate": ("minecraft:iron_chestplate",),
-          "iron_leggings": ("minecraft:iron_leggings",),
-          "iron_boots": ("minecraft:iron_boots",)},
-         requirements=[("iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots")],
-         parent="story/smelt_iron", x=4.0, y=0.0),
-    _adv("story/iron_tools", "minecraft:iron_pickaxe",
-         {"iron_pickaxe": ("minecraft:iron_pickaxe",)},
-         parent="story/smelt_iron", x=3.0, y=1.0),
-    _adv("story/lava_bucket", "minecraft:lava_bucket",
-         {"lava_bucket": ("minecraft:lava_bucket",)},
-         parent="story/smelt_iron", x=3.0, y=-1.0),
-    _adv("story/mine_diamond", "minecraft:diamond",
-         {"diamond": ("minecraft:diamond",)},
-         parent="story/iron_tools", x=4.0, y=1.0),
-    _adv("story/shiny_gear", "minecraft:diamond_chestplate",
-         {"diamond_helmet": ("minecraft:diamond_helmet",),
-          "diamond_chestplate": ("minecraft:diamond_chestplate",),
-          "diamond_leggings": ("minecraft:diamond_leggings",),
-          "diamond_boots": ("minecraft:diamond_boots",)},
-         requirements=[("diamond_helmet", "diamond_chestplate", "diamond_leggings", "diamond_boots")],
-         parent="story/mine_diamond", x=5.0, y=1.0),
-    # adventure tab: granted by events (see trigger), not by inventory contents
-    _adv("adventure/root", "minecraft:map",
-         {"killed_something": ()},
-         background="minecraft:textures/gui/advancements/backgrounds/adventure.png",
-         toast=False, x=0.0, y=0.0),
-    _adv("adventure/kill_a_mob", "minecraft:iron_sword",
-         {"killed_mob": ()},
-         parent="adventure/root", x=1.0, y=0.0),
-    _adv("adventure/enchant_item", "minecraft:enchanted_book",
-         {"enchanted_item": ()},
-         parent="adventure/root", x=1.0, y=1.0),
-)
-
+ADVANCEMENTS: tuple[Advancement, ...] = _load_all()
 BY_KEY: dict[str, Advancement] = {a.key: a for a in ADVANCEMENTS}
 for _a in ADVANCEMENTS:
     if _a.parent is not None:
         BY_KEY[_a.parent].children.append(_a)
+ROOTS = tuple(a for a in ADVANCEMENTS if a.parent is None)
+for _a in ROOTS:
+    _tree = _Position(_a, None, None, 1, 0)
+    _tree.first_walk()
+    _lowest = _tree.second_walk(0.0, _tree.y)
+    if _lowest < 0.0:
+        _tree.third_walk(-_lowest)
+    _tree.finish()
 
 
 def descendants(key: str) -> list[Advancement]:
@@ -143,21 +207,31 @@ def ancestors(key: str) -> list[Advancement]:
 
 # ------------------------------------------------------------ progress state
 
+def _time(value) -> int | None:
+    """Milliseconds of a saved time: the vanilla text, or the number older PyMC versions wrote."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    try:
+        return int(datetime.strptime(value, _DATE).timestamp() * 1000)
+    except (TypeError, ValueError):
+        return None
+
+
 def _clean(raw) -> dict:
     """Keep only known advancements and criteria from a saved file."""
     progress: dict[str, dict[str, int]] = {}
     if not isinstance(raw, dict):
         return progress
-    for key, entry in raw.items():
-        adv = BY_KEY.get(key.removeprefix(NAMESPACE))
-        if adv is None or not isinstance(entry, dict):
-            continue
-        criteria = entry.get("criteria", {})
+    for name, entry in raw.items():
+        criteria = entry.get("criteria", {}) if isinstance(entry, dict) else None
         if not isinstance(criteria, dict):
             continue
-        for name, when in criteria.items():
-            if name in adv.criteria and isinstance(when, int):
-                progress.setdefault(adv.key, {})[name] = when
+        for criterion, when in criteria.items():
+            key = name.removeprefix(NAMESPACE)
+            key, criterion = _OLD_CRITERIA.get((key, criterion), (key, criterion))
+            when = _time(when)
+            if key in BY_KEY and criterion in BY_KEY[key].criteria and when is not None:
+                progress.setdefault(key, {})[criterion] = when
     return progress
 
 
@@ -181,14 +255,23 @@ def save(server, conn) -> None:
     progress = getattr(conn, "advancement_progress", None)
     if progress is None or getattr(conn, "uuid", None) is None:
         return
-    data = {NAMESPACE + key: {"criteria": {name: when for name, when in criteria.items()},
-                              "done": is_done(BY_KEY[key], criteria)}
-            for key, criteria in progress.items() if criteria}
+    data: dict = {NAMESPACE + key: {
+        "criteria": {name: datetime.fromtimestamp(when / 1000).astimezone().strftime(_DATE)
+                     for name, when in criteria.items()},
+        "done": is_done(BY_KEY[key], criteria)} for key, criteria in progress.items() if criteria}
     path = _path(server, conn.uuid)
+    try:
+        # what PyMC does not know (recipes of an imported world) stays in the file
+        if path.exists():
+            old = json.loads(path.read_text(encoding="utf-8"))
+            data = {k: v for k, v in old.items() if k.startswith("minecraft:recipes/")} | data
+    except (OSError, ValueError, AttributeError):
+        pass
+    data["DataVersion"] = 3955
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(path)
     except OSError as e:
         logger.warning(f"无法保存 {conn.username} 的进度: {e}")
@@ -202,60 +285,51 @@ def is_complete(conn, key: str) -> bool:
     return is_done(BY_KEY[key], conn.advancement_progress.get(key, {}))
 
 
-def _inventory_items(conn) -> set[str]:
-    inv = getattr(conn, "inventory_obj", None)
-    if inv is None:
-        return set()
-    return {slot.item_id for slot in inv.slots if slot is not None and not slot.is_empty}
+def visible(conn) -> set[str]:
+    """AdvancementVisibilityEvaluator: completed ones, the way to them, and up to 2 steps after them."""
+    out: set[str] = set()
 
-
-def check_inventory(conn) -> tuple[list[Advancement], list[Advancement]]:
-    """
-    Grant the criteria the inventory satisfies.
-    Returns (advancements whose progress changed, advancements completed now).
-    """
-    progress = conn.advancement_progress
-    items = _inventory_items(conn)
-    if not items:
-        return [], []
-    now = int(time() * 1000)
-    before = {a.key: is_done(a, progress.get(a.key, {})) for a in ADVANCEMENTS}
-    changed = []
-    for adv in ADVANCEMENTS:
-        criteria = progress.setdefault(adv.key, {})
-        added = False
-        for name, wanted in adv.criteria.items():
-            if name not in criteria and any(item in items for item in wanted):
-                criteria[name] = now
-                added = True
-        if added:
-            changed.append(adv)
-    for adv in ADVANCEMENTS:
-        if not progress.get(adv.key):
-            progress.pop(adv.key, None)
-    completed = [a for a in changed
-                 if not before[a.key] and is_done(a, progress.get(a.key, {}))]
-    return changed, completed
+    def visit(adv: Advancement, rules: tuple) -> bool:
+        done = is_complete(conn, adv.key)
+        rules = (("show" if done else "hide" if adv.hidden else None), *rules[:2])
+        any_done = done
+        for child in adv.children:
+            any_done |= visit(child, rules)
+        if any_done or next((rule for rule in rules if rule is not None), None) == "show":
+            out.add(adv.key)
+        return any_done
+    for root in ROOTS:
+        visit(root, ())
+    return out
 
 
 # ------------------------------------------------------------ packets
 
-def _encode(conn, reset: bool, advs, progress_keys, progress: dict) -> bytes:
-    from world.inventory import ItemStack, encode_slot_entry
+def _icon(adv: Advancement):
+    from world.inventory import ItemStack
+    # the components the item encoder of PyMC knows; only two hidden and one unreachable icon have any
+    components = {k.removeprefix("minecraft:"): v for k, v in adv.icon.get("components", {}).items()}
+    return ItemStack(adv.icon["id"], adv.icon.get("count", 1), 0,
+                     {k: v for k, v in components.items() if k == "banner_patterns"})
+
+
+def _encode(conn, reset: bool, added, removed, changed) -> bytes:
+    """Update Advancements. added: advancements, removed: keys, changed: advancements whose progress to send."""
+    from world.inventory import encode_slot_entry
     pv = conn.protocol_version
     out = bytearray(write_boolean(reset))
-    out += write_varint(len(advs))
-    for adv in advs:
+    out += write_varint(len(added))
+    for adv in added:
         out += write_string(adv.id)
         if adv.parent is None:
             out += write_boolean(False)
         else:
             out += write_boolean(True) + write_string(NAMESPACE + adv.parent)
         out += write_boolean(True)                                   # display info
-        out += encode_component(translate(adv.title_key), pv)
-        out += encode_component(translate(adv.description_key), pv)
-        out += encode_slot_entry(ItemStack(adv.icon, 1))
-        out += write_varint(adv.frame)
+        out += encode_component(adv.title, pv)
+        out += encode_component(adv.description, pv)
+        out += encode_slot_entry(_icon(adv))
+        out += write_varint(FRAMES.index(adv.frame))
         flags = (1 if adv.background else 0) | (2 if adv.toast else 0) | (4 if adv.hidden else 0)
         out += write_int(flags)
         if adv.background:
@@ -266,12 +340,13 @@ def _encode(conn, reset: bool, advs, progress_keys, progress: dict) -> bytes:
             out += write_varint(len(group))
             for name in group:
                 out += write_string(name)
-        out += write_boolean(False)                                  # sendsTelemetryEvent
-    out += write_varint(0)                                           # removed
-    out += write_varint(len(progress_keys))
-    for key in progress_keys:
-        adv = BY_KEY[key]
-        criteria = progress.get(key, {})
+        out += write_boolean(adv.telemetry)
+    out += write_varint(len(removed))
+    for key in removed:
+        out += write_string(NAMESPACE + key)
+    out += write_varint(len(changed))
+    for adv in changed:
+        criteria = conn.advancement_progress.get(adv.key, {})
         out += write_string(adv.id)
         out += write_varint(len(adv.criteria))
         for name in adv.criteria:
@@ -293,18 +368,23 @@ async def _send(conn, payload: bytes) -> None:
 
 
 async def send_full(conn) -> None:
-    """The whole tree and this player's progress (sent on join)."""
-    progress = conn.advancement_progress
-    keys = [a.key for a in ADVANCEMENTS]
-    await _send(conn, _encode(conn, True, ADVANCEMENTS, keys, progress))
+    """Everything this player can see (sent on join)."""
+    conn.advancements_shown = visible(conn)
+    shown = [a for a in ADVANCEMENTS if a.key in conn.advancements_shown]
+    await _send(conn, _encode(conn, True, shown, (), shown))
 
 
 async def send_update(conn, advs) -> None:
-    """Only the given advancements (after a grant or revoke)."""
+    """PlayerAdvancements.flushDirty: new and no longer visible ones, and the progress that changed.
+    An advancement the client has is not sent again: it would lose its place in the tree."""
     if not advs:
         return
-    keys = [a.key for a in advs]
-    await _send(conn, _encode(conn, False, advs, keys, conn.advancement_progress))
+    before = getattr(conn, "advancements_shown", None) or set()
+    now = conn.advancements_shown = visible(conn)
+    added = [a for a in ADVANCEMENTS if a.key in now - before]
+    changed = [a for a in ADVANCEMENTS if a.key in now and (a in advs or a in added)]
+    if added or changed or before - now:
+        await _send(conn, _encode(conn, False, added, sorted(before - now), changed))
 
 
 async def on_join(server, conn) -> None:
@@ -313,40 +393,48 @@ async def on_join(server, conn) -> None:
 
 
 def _announce(server, conn, adv: Advancement) -> None:
-    if adv.hidden:
+    """AdvancementType.createAnnouncement with Advancement.name: [title], hover shows the description."""
+    if not adv.announce or not getattr(server, "gamerules", {}).get("announceAdvancements", True):
         return
-    server.broadcast_system_message(
-        translate("chat.type.advancement.task", conn.username, translate(adv.title_key)))
+    color = _COLORS[adv.frame]
+    hover = {**adv.title, "color": color, "extra": [{"text": "\n"}, adv.description]}
+    title = {"text": "[", "color": color, "hoverEvent": {"action": "show_text", "contents": hover},
+             "extra": [adv.title, {"text": "]"}]}
+    server.broadcast_system_message(translate(f"chat.type.advancement.{adv.frame}", player_name(conn), title))
+
+
+async def _completed(server, conn, adv: Advancement) -> None:
+    _announce(server, conn, adv)
+    if adv.experience:
+        from handlers.play.join import _add_player_experience
+        await _add_player_experience(conn, adv.experience)
 
 
 async def tick(server, tick_count: int) -> None:
-    """Every tick: send the events that happened since the last tick.
-    Every CHECK_INTERVAL ticks: grant what the inventories already satisfy."""
-    await flush(server)
-    if tick_count % CHECK_INTERVAL:
-        return
+    """Every tick: send what was awarded since the last tick.
+    Every CHECK_INTERVAL ticks: look at each player's inventory and where they are."""
     for conn in server.get_online_players():
-        if getattr(conn, "advancement_progress", None) is None:
-            continue
-        changed, completed = check_inventory(conn)
-        if not changed:
-            continue
-        await send_update(conn, changed)
-        save(server, conn)
-        for adv in completed:
-            _announce(server, conn, adv)
+        if (tick_count + (getattr(conn, "entity_id", 0) or 0)) % CHECK_INTERVAL == 0:      # not all in one tick
+            check_player(server, conn)
+    await flush(server)
 
 
-# ------------------------------------------------------------ events
+def check_player(server, conn) -> None:
+    from .advancement_triggers import fire
+    inventory = getattr(conn, "inventory_obj", None)
+    if getattr(conn, "advancement_progress", None) is None:
+        return
+    if inventory is not None:
+        fire(conn, "inventory_changed", server, stacks=[s for s in inventory.slots if s is not None])
+    fire(conn, "location", server)
 
-_pending: list[tuple[object, str, bool]] = []   # (conn, advancement key, done before the event)
+
+_pending: list[tuple[object, str, bool]] = []   # (conn, advancement key, done before the award)
 
 
-def trigger(conn, key: str, criterion: str) -> None:
-    """
-    An event happened for this player. Safe to call from synchronous game code:
-    the progress changes now, the client is told by flush() on the next tick.
-    """
+def award(conn, key: str, criterion: str) -> None:
+    """PlayerAdvancements.award. Safe to call from synchronous game code:
+    the progress changes now, the client is told by flush() on the next tick."""
     adv = BY_KEY.get(key)
     progress = getattr(conn, "advancement_progress", None)
     if adv is None or progress is None or criterion not in adv.criteria:
@@ -360,7 +448,7 @@ def trigger(conn, key: str, criterion: str) -> None:
 
 
 async def flush(server) -> None:
-    """Send the progress changed by trigger() since the last flush, and announce completions."""
+    """Send the progress changed by award() since the last flush, and announce completions."""
     if not _pending:
         return
     batch = _pending[:]
@@ -374,20 +462,13 @@ async def flush(server) -> None:
         entry = per_conn.setdefault(id(conn), (conn, []))
         if adv not in entry[1]:
             entry[1].append(adv)
-        if not before and is_done(adv, conn.advancement_progress.get(key, {})):
+        if not before and is_done(adv, conn.advancement_progress.get(key, {})) and (conn, adv) not in completed:
             completed.append((conn, adv))
     for conn, advs in per_conn.values():
         await send_update(conn, advs)
         save(server, conn)
     for conn, adv in completed:
-        _announce(server, conn, adv)
-
-
-def on_mob_killed(conn, mob) -> None:
-    """A player killed a mob (called from the damage code)."""
-    trigger(conn, "adventure/root", "killed_something")
-    if getattr(mob, "profile", {}).get("category") == "hostile":
-        trigger(conn, "adventure/kill_a_mob", "killed_mob")
+        await _completed(server, conn, adv)
 
 
 # ------------------------------------------------------------ commands
@@ -437,12 +518,17 @@ async def apply(server, conn, action: str, mode: str, target: str | None = None,
         else:
             raise ValueError(f"未知模式: {mode}")
     criteria = [criterion] if criterion and mode == "only" else None
-    changed = []
+    changed, completed = [], []
     for key in keys:
+        done = is_complete(conn, key)
         before = dict(conn.advancement_progress.get(key, {}))
         _set(conn, key, criteria if mode == "only" else None, grant)
         if conn.advancement_progress.get(key, {}) != before:
             changed.append(BY_KEY[key])
+            if not done and is_complete(conn, key):
+                completed.append(BY_KEY[key])
     save(server, conn)
     await send_update(conn, changed)
+    for adv in completed:
+        await _completed(server, conn, adv)
     return len(changed)
