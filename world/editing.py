@@ -95,7 +95,11 @@ def _save_dirty_chunks(
     from .random_ticks import invalidate
     for chunk_x, chunk_z in dirty_chunks:
         invalidate(server, chunk_x, chunk_z)
-    _notify_redstone(server, chunk_cache.pop(_CHANGES, None), flags, by_player)
+    changes = chunk_cache.pop(_CHANGES, None)
+    _notify_redstone(server, changes, flags, by_player)
+    if changes and len(changes) <= NOTIFY_LIMIT:
+        from .fluids import notify
+        notify(server, [change[:3] for change in changes])
 
 
 # every edit made through this module, as (x, y, z, old, new), so the redstone

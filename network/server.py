@@ -955,6 +955,8 @@ class MinecraftServer:
             f"Saving chunks for level 'ServerLevel[{self.level_name}]'/minecraft:overworld")
         if self.redstone_engine is not None:
             self.redstone_engine.save()
+        if self.fluid_system is not None:
+            self.fluid_system.save()
         container_manager.save(str(self.world_storage.world_dir))
         from world.minecart import save_minecarts
         save_minecarts(self, self.world_storage.world_dir)
@@ -1164,6 +1166,8 @@ class MinecraftServer:
             self.save_all_player_states()
             if self.redstone_engine is not None:
                 self.redstone_engine.save()
+            if self.fluid_system is not None:
+                self.fluid_system.save()
             self.world_storage.flush()
             container_manager.save(str(self.world_storage.world_dir))
             from world.minecart import save_minecarts
@@ -1192,7 +1196,12 @@ class MinecraftServer:
             await self._tick_entity_sync()
 
         # Redstone: scheduled block ticks, block events, moving pistons (every game tick)
+        if self.fluid_system is not None:
+            self.fluid_system.begin_tick()
         await self._tick_redstone()
+
+        # Fluid ticks (vanilla runs them right after the scheduled block ticks)
+        await self._tick_fluids()
 
         # Random ticks (ServerChunkCache.tickChunks, after the scheduled block ticks)
         from world.random_ticks import tick as tick_random
@@ -1210,10 +1219,6 @@ class MinecraftServer:
 
         # 雷暴落雷
         await self._tick_lightning(tick_count)
-
-        # Fluid system tick
-        if self.fluid_system is not None:
-            await self._tick_fluids(tick_count)
 
         # Watchdog heartbeat (every second = every 20 ticks)
         if self.watchdog_manager is not None and tick_count % 20 == 0:
@@ -1330,6 +1335,9 @@ class MinecraftServer:
                 item = self.entity_manager.create_item(x + 0.5, y + 0.25, z + 0.5, stack.item_id, stack.count)
                 item.pickup_delay = 10
                 await broadcast_entity_spawn(self, item)
+        elif kind == "level_event":
+            from handlers.play.blocks import _broadcast_world_event
+            await _broadcast_world_event(self, payload["event"], *payload["pos"])
         elif kind == "entity_spawn":
             entity = self.entity_manager.get_entity(payload.get("entity_id"))
             if entity is not None:
@@ -1384,23 +1392,22 @@ class MinecraftServer:
             if pid is not None:
                 await player.send_packet(pid, payload)
 
-    async def _tick_fluids(self, tick_count: int):
+    async def _tick_fluids(self):
         """Process fluid flow updates and broadcast visual changes."""
         if self.fluid_system is None:
             return
 
-        self.fluid_system.tick()
-        updates = getattr(self, "_fluid_updates", [])
-        self._fluid_updates = []
-        if not updates:
-            return
-        from handlers.play import _broadcast_block_change
-        # Keep only the final state when a position changes repeatedly in one tick.
-        final_updates = {}
-        for x, y, z, new_state in updates:
-            final_updates[(x, y, z)] = new_state
-        for (x, y, z), new_state in final_updates.items():
-            await _broadcast_block_change(self, x, y, z, new_state)
+        fluids = self.fluid_system
+        fluids.tick()
+        await self.flush_redstone_output()
+        changes, fluids.changes = fluids.changes, {}
+        if changes:
+            from handlers.play.blocks import _broadcast_multi_block_changes
+            # the current states: the redstone engine may have changed some of them again
+            await _broadcast_multi_block_changes(self, [(*pos, fluids.get(pos)) for pos in changes])
+        effects, fluids.effects = fluids.effects, []
+        for kind, payload in effects:
+            await self._redstone_effect(kind, payload)
 
     async def _send_keepalive(self):
         """向所有在线玩家发送 KeepAlive 数据包。"""

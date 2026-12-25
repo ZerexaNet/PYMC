@@ -1,452 +1,588 @@
 # ============================================================
 # PyMC - Fluid System
-# Water and lava flow simulation
-# Minecraft 1.21.1
+# Water and lava flow (vanilla 1.21.1 rules)
 # ============================================================
 
 """
-Fluid system handling water and lava flow simulation.
+Port of the vanilla 1.21.1 fluids: FlowingFluid, WaterFluid, LavaFluid and the
+update hooks of LiquidBlock and the waterlogged blocks.
 
-Design:
-  - Tick-based flow updates processed in the game loop
-  - Source blocks create new flowing blocks
-  - Flowing blocks spread horizontally and fall down
-  - Water flows 7 blocks horizontally in overworld
-  - Lava flows 3 blocks horizontally in overworld, 7 in nether
-  - Water and lava interaction: create stone/cobblestone/obsidian
-  - Flowing blocks without source above dry up over time
+A fluid only moves in a scheduled fluid tick. Ticks are scheduled when a fluid
+is placed or a block next to it changes; ``blocks_changed`` is called for every
+block change (world/editing.py and both redstone engines).
 
-Fluid levels:
-  - 0: Source block (infinite)
-  - 1-7: Flowing (1 = furthest from source, 7 = closest)
-  - For lava, levels are 0 (source) and 1-3 (flowing)
-
-Dimension-aware:
-  - Overworld: water flows 7, lava flows 3
-  - Nether: water evaporates, lava flows 7
-  - End: water flows 7, lava flows 3
+Not done: lava setting fire to blocks around it (LavaFluid.randomTick), bubble
+columns, and two partial faces (a bottom slab against a top slab) together
+closing the way between two blocks.
 """
 
-import logging
+from __future__ import annotations
 
-from .blocks import (
-    AIR, WATER, LAVA, STONE, COBBLESTONE, OBSIDIAN,
-)
-from .chunk_io import STATE_ID_TO_BLOCK, BLOCK_KEY_TO_STATE_ID
+import heapq
+import json
+import logging
+import os
+from functools import lru_cache
+
+from .blocks import AIR
+from .chunk_io import BLOCK_KEY_TO_STATE_ID, BLOCK_NAME_TO_DEFAULT_STATE, STATE_ID_TO_BLOCK
 
 logger = logging.getLogger("PyMC.流体")
 
-# --------------------------------------------------
-# Constants
-# --------------------------------------------------
-
-# Flow speeds in game ticks
-WATER_FLOW_SPEED = 5      # 4 updates/second
-LAVA_FLOW_SPEED = 30      # ~1.5 updates/second in overworld
-LAVA_FLOW_SPEED_NETHER = 10  # Faster in nether
-
-# Maximum horizontal flow distance
-WATER_MAX_DISTANCE = 7
-LAVA_MAX_DISTANCE = 3
-LAVA_MAX_DISTANCE_NETHER = 7
-
-# Maximum fluid levels
-WATER_MAX_LEVEL = 7
-LAVA_MAX_LEVEL = 3
-
-# Drying up speed (ticks)
-WATER_DRY_SPEED = 5
-LAVA_DRY_SPEED = 30
-
-# Minimum Y coordinate
 MIN_Y = -64
 MAX_Y = 319
 
-# Blocks that water can flow through (non-solid, replaceable)
-_WATER_PASSABLE = {
-    "minecraft:air", "minecraft:water", "minecraft:lava",
-    "minecraft:short_grass", "minecraft:tall_grass", "minecraft:fern",
-    "minecraft:dandelion", "minecraft:poppy", "minecraft:blue_orchid",
-    "minecraft:allium", "minecraft:azure_bluet", "minecraft:red_tulip",
-    "minecraft:orange_tulip", "minecraft:white_tulip", "minecraft:pink_tulip",
-    "minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:lily_of_the_valley",
-    "minecraft:torch", "minecraft:sugar_cane", "minecraft:seagrass",
-    "minecraft:tall_seagrass", "minecraft:kelp",
-}
+# fluid types (net.minecraft.world.level.material.Fluids)
+EMPTY, WATER, FLOWING_WATER, LAVA, FLOWING_LAVA = range(5)
+TYPE_NAMES = ("minecraft:empty", "minecraft:water", "minecraft:flowing_water", "minecraft:lava",
+              "minecraft:flowing_lava")
 
-# Blocks that lava can flow through
-_LAVA_PASSABLE = {
-    "minecraft:air", "minecraft:water", "minecraft:lava",
-    "minecraft:snow", "minecraft:short_grass", "minecraft:tall_grass",
-    "minecraft:fern", "minecraft:dandelion", "minecraft:poppy",
-    "minecraft:torch", "minecraft:sugar_cane",
-}
+MAX_TICKS_PER_GAME_TICK = 65536         # ServerLevel.tick
+LEVEL_EVENT_LAVA_FIZZ = 1501
 
+# Direction.values(): bit index in the face masks, then the offset
+DOWN, UP, NORTH, SOUTH, WEST, EAST = range(6)
+OFFSET = ((0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0))
+OPPOSITE = (UP, DOWN, SOUTH, NORTH, EAST, WEST)
+HORIZONTAL = (NORTH, EAST, SOUTH, WEST)                 # Direction.Plane.HORIZONTAL
 
-# --------------------------------------------------
-# Fluid Level Helpers
-# --------------------------------------------------
-
-def _get_fluid_level(state_id: int) -> int:
-    """
-    Get the fluid level from a block state ID.
-    Returns 0 for source, 1-7 for flowing, -1 for no fluid.
-    """
-    block_name, props = STATE_ID_TO_BLOCK.get(state_id, ("minecraft:air", {}))
-
-    if block_name == "minecraft:water":
-        level = int(props.get("level", "0"))
-        return level
-    elif block_name == "minecraft:lava":
-        level = int(props.get("level", "0"))
-        return level
-
-    return -1
+_ALWAYS_WATER = {"minecraft:kelp", "minecraft:kelp_plant", "minecraft:seagrass", "minecraft:tall_seagrass",
+                 "minecraft:bubble_column"}
+# FlowingFluid.canHoldFluid
+_NEVER_HOLDS = {"minecraft:ladder", "minecraft:sugar_cane", "minecraft:bubble_column", "minecraft:nether_portal",
+                "minecraft:end_portal", "minecraft:end_gateway", "minecraft:structure_void"}
 
 
-def _is_water(state_id: int) -> bool:
-    """Check if a block state is any water."""
-    block_name, _ = STATE_ID_TO_BLOCK.get(state_id, ("minecraft:air", {}))
-    return block_name == "minecraft:water"
+class _Tables:
+    """What the fluid code reads of a block state, one byte per state."""
+
+    def __init__(self):
+        from .rs.blocks import PF_SOLID, face_masks, plant_flags
+        flags = plant_flags()
+        size = len(flags)
+        self.type = bytearray(size)             # fluid type of getFluidState
+        self.amount = bytearray(size)           # FluidState.getAmount, 8 = full
+        self.falling = bytearray(size)
+        self.liquid = bytearray(size)           # LiquidBlock
+        self.solid = bytearray(size)            # BlockState.isSolid
+        self.faces = bytearray(face_masks())    # full collision faces
+        self.holds = bytearray(size)            # canHoldFluid for a flowing fluid
+        self.container = bytearray(size)        # LiquidBlockContainer
+        self.waterlogged: dict[int, int] = {}   # placeLiquid: dry state -> waterlogged state
+        self.air = {BLOCK_NAME_TO_DEFAULT_STATE[f"minecraft:{name}"] for name in ("air", "cave_air", "void_air")}
+        for state in range(size):
+            name, props = STATE_ID_TO_BLOCK.get(state, ("minecraft:air", {}))
+            self.solid[state] = bool(flags[state] & PF_SOLID)
+            if name in ("minecraft:water", "minecraft:lava"):
+                level = int(props.get("level", 0))
+                source = WATER if name == "minecraft:water" else LAVA
+                self.liquid[state] = 1
+                self.type[state] = source if level == 0 else source + 1
+                self.amount[state] = 8 if level in (0, 8) or level > 8 else 8 - level
+                self.falling[state] = level >= 8
+            elif name in _ALWAYS_WATER or props.get("waterlogged") == "true":
+                self.type[state], self.amount[state] = WATER, 8
+            if name.endswith("_leaves"):
+                self.faces[state] = 63          # a full collision box, though nothing can stand on its support shape
+            if "waterlogged" in props:
+                self.container[state] = 1
+                if props["waterlogged"] == "false" and props.get("type") != "double":
+                    wet = tuple(sorted({**props, "waterlogged": "true"}.items()))
+                    self.waterlogged[state] = BLOCK_KEY_TO_STATE_ID[(name, wet)]
+            elif name in _ALWAYS_WATER and name != "minecraft:bubble_column":
+                self.container[state] = 1       # LiquidBlockContainer.canPlaceLiquid is false
+            else:
+                blocks_motion = self.solid[state] and name not in ("minecraft:cobweb", "minecraft:bamboo_sapling")
+                self.holds[state] = not (blocks_motion or name in _NEVER_HOLDS or name.endswith("_door")
+                                         or name.endswith("_sign"))
+        self.liquid_states = frozenset(s for s in range(size) if self.liquid[s])
+        self.open_states = frozenset(s for s in range(size) if self.holds[s] and not self.liquid[s])
 
 
-def _is_lava(state_id: int) -> bool:
-    """Check if a block state is any lava."""
-    block_name, _ = STATE_ID_TO_BLOCK.get(state_id, ("minecraft:air", {}))
-    return block_name == "minecraft:lava"
+@lru_cache(maxsize=1)
+def tables() -> _Tables:
+    return _Tables()
 
 
-def _is_fluid(state_id: int) -> bool:
-    """Check if a block state is any fluid."""
-    return _is_water(state_id) or _is_lava(state_id)
-
-
-def _is_air_or_fluid_passable(state_id: int | None, fluid_type: str = "water") -> bool:
-    """Check if a block is air or can be replaced by fluid."""
-    if state_id is None or state_id == AIR:
-        return True
-
-    if fluid_type == "water" and _is_water(state_id):
-        return True
-    if fluid_type == "lava" and _is_lava(state_id):
-        return True
-
-    # Check passable blocks
-    block_name, _ = STATE_ID_TO_BLOCK.get(state_id, ("minecraft:air", {}))
-    if fluid_type == "water":
-        return block_name in _WATER_PASSABLE
+@lru_cache(maxsize=None)
+def legacy_block(fluid: int, amount: int, falling: bool) -> int:
+    """FlowingFluid.createLegacyBlock: the block state of a fluid state."""
+    if fluid == EMPTY:
+        return AIR
+    if fluid in (WATER, LAVA):
+        level = 0
     else:
-        return block_name in _LAVA_PASSABLE
+        level = 8 - amount + (8 if falling else 0)
+    name = "minecraft:water" if fluid <= FLOWING_WATER else "minecraft:lava"
+    return BLOCK_KEY_TO_STATE_ID[(name, (("level", str(level)),))]
 
 
-def _get_water_state(level: int, falling: bool = False) -> int:
-    """Get the water block state ID for a given level."""
-    if falling:
-        level = 8
-    if level == 0:
-        return WATER  # Source
-    # Look up flowing water state
-    props = {"level": str(level)}
-    key = ("minecraft:water", tuple(sorted(props.items())))
-    state_id = BLOCK_KEY_TO_STATE_ID.get(key)
-    if state_id is not None:
-        return state_id
-    # Fallback: return source if we can't find the state
-    return WATER
+def _same(a: int, b: int) -> bool:
+    """Fluid.isSame: both water or both lava."""
+    return a != EMPTY and b != EMPTY and (a <= FLOWING_WATER) == (b <= FLOWING_WATER)
 
 
-def _get_lava_state(level: int, falling: bool = False) -> int:
-    """Get the lava block state ID for a given level."""
-    if falling:
-        level = 8
-    if level == 0:
-        return LAVA  # Source
-    props = {"level": str(level)}
-    key = ("minecraft:lava", tuple(sorted(props.items())))
-    state_id = BLOCK_KEY_TO_STATE_ID.get(key)
-    if state_id is not None:
-        return state_id
-    return LAVA
+NO_FLUID = (EMPTY, 0, False)
 
-
-def _is_solid(state_id: int | None) -> bool:
-    """Check if a block state is solid (fluids can't flow through)."""
-    if state_id is None or state_id == AIR:
-        return False
-    block_name, _ = STATE_ID_TO_BLOCK.get(state_id, ("minecraft:air", {}))
-    # Fluids themselves are not solid
-    if block_name in ("minecraft:water", "minecraft:lava"):
-        return False
-    # Most blocks are solid
-    non_solid = {
-        "minecraft:air", "minecraft:short_grass", "minecraft:tall_grass",
-        "minecraft:fern", "minecraft:dandelion", "minecraft:poppy",
-        "minecraft:torch", "minecraft:sugar_cane", "minecraft:seagrass",
-        "minecraft:sign", "minecraft:oak_sign", "minecraft:wall_sign",
-    }
-    return block_name not in non_solid
-
-
-# --------------------------------------------------
-# Fluid System
-# --------------------------------------------------
 
 class FluidSystem:
-    """
-    Water and lava flow simulation engine.
-
-    Processes fluid updates every tick:
-    1. Check pending flow updates
-    2. Source blocks create new flowing blocks
-    3. Flowing blocks spread horizontally and fall down
-    4. Water meets lava -> stone/cobblestone/obsidian
-    5. Flowing blocks without source dry up
-    """
+    TICKS_FILE = "pymc_fluid_ticks.json"
 
     def __init__(self, server):
         self.server = server
-        # (x, y, z, scheduled_tick, fluid_type) -> fluid_type
-        self.pending_flows: list[tuple[int, int, int, int, str]] = []
-        # Track known fluid sources for efficient updates
-        self.fluid_sources: set[tuple[int, int, int]] = set()
-        self.tick_count: int = 0
+        self.t = tables()
+        self.tick_count = 0
+        self.ultra_warm = False                 # DimensionType.ultraWarm (the Nether)
+        self._heap: list = []                   # (due tick, order, pos, fluid type)
+        self._scheduled: set = set()            # LevelChunkTicks.ticksPerPosition
+        self._order = 0
+        self._stone = BLOCK_NAME_TO_DEFAULT_STATE["minecraft:stone"]
+        self._dirty: dict = {}
+        self.changes: dict = {}                 # changed positions, to send to the players
+        self.effects: list = []                 # (kind, payload) for MinecraftServer._redstone_effect
+        self._load()
 
-        # Dimension context (affects flow speeds and interactions)
-        self.dimension: str = "overworld"  # "overworld", "the_nether", "the_end"
+    # ------------------------------------------------------------- the level
 
-    def on_fluid_place(self, x: int, y: int, z: int, fluid_type: str):
-        """
-        Called when fluid is placed (bucket use, world generation, etc.).
-        Schedules initial flow updates.
-        """
-        if fluid_type == "water":
-            speed = WATER_FLOW_SPEED
-        else:
-            speed = LAVA_FLOW_SPEED_NETHER if self.dimension == "the_nether" else LAVA_FLOW_SPEED
+    def _chunk(self, cx: int, cz: int):
+        return self._dirty.get((cx, cz)) or self.server.world_storage.load_generated_chunk(cx, cz)
 
-        self.pending_flows.append((x, y, z, self.tick_count + speed, fluid_type))
-        self.fluid_sources.add((x, y, z))
+    def get(self, pos) -> int:
+        """Level.getBlockState. A chunk that does not exist yet counts as stone: nothing flows into it."""
+        x, y, z = pos
+        if y < MIN_Y or y > MAX_Y:
+            return AIR
+        chunk = self._chunk(x >> 4, z >> 4)
+        if chunk is None:
+            return self._stone
+        return int(chunk[y + 64][z & 15][x & 15])
 
-    def on_fluid_remove(self, x: int, y: int, z: int):
-        """Called when fluid is removed."""
-        self.fluid_sources.discard((x, y, z))
-        # Schedule a check for neighboring fluids that may dry up
-        for dx, dy, dz in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]:
-            nx, ny, nz = x + dx, y + dy, z + dz
-            block = self.server.get_block_at(nx, ny, nz)
-            if block is not None and _is_fluid(block):
-                n_type = "water" if _is_water(block) else "lava"
-                speed = WATER_FLOW_SPEED if n_type == "water" else (LAVA_FLOW_SPEED_NETHER if self.dimension == "the_nether" else LAVA_FLOW_SPEED)
-                self.pending_flows.append((nx, ny, nz, self.tick_count + speed, n_type))
+    def set_block(self, pos, state: int, flags: int = 3) -> bool:
+        """Level.setBlock: the redstone engine runs the updates of the other blocks."""
+        x, y, z = pos
+        if y < MIN_Y or y > MAX_Y:
+            return False
+        key = (x >> 4, z >> 4)
+        chunk = self._chunk(*key)
+        if chunk is None:
+            return False
+        row = chunk[y + 64][z & 15]
+        old = int(row[x & 15])
+        if old == state:
+            return False
+        row[x & 15] = state
+        self._dirty[key] = chunk
+        self.changes[pos] = None
+        engine = getattr(self.server, "redstone_engine", None)
+        if engine is not None:
+            engine.on_block_change(x, y, z, old, state, by_player=False, flags=flags)
+        self.blocks_changed((pos,))
+        return True
 
-    def tick(self):
-        """Process fluid flow updates. Called every game tick."""
+    def _flush(self):
+        """Save the chunks changed in this tick, each once."""
+        if not self._dirty:
+            return
+        from .random_ticks import invalidate
+        dirty, self._dirty = self._dirty, {}
+        for (cx, cz), chunk in dirty.items():
+            self.server.world_storage.save_generated_chunk(cx, cz, chunk)
+            invalidate(self.server, cx, cz)
+
+    def _rule(self, name: str, default: bool) -> bool:
+        rules = getattr(self.server, "gamerules", None)
+        return default if rules is None else bool(rules.get(name, default))
+
+    # ------------------------------------------------------------ scheduling
+
+    def _tick_delay(self, fluid: int) -> int:
+        if fluid <= FLOWING_WATER:
+            return 5
+        return 10 if self.ultra_warm else 30
+
+    def schedule(self, pos, fluid: int, delay: int | None = None):
+        """LevelTicks.schedule: one pending tick per position and fluid type, the first one counts."""
+        key = (pos, fluid)
+        if key in self._scheduled:
+            return
+        self._scheduled.add(key)
+        self._order += 1
+        due = self.tick_count + (self._tick_delay(fluid) if delay is None else delay)
+        heapq.heappush(self._heap, (due, self._order, pos, fluid))
+
+    def blocks_changed(self, positions):
+        """The blocks at these positions changed: LiquidBlock.onPlace there, neighborChanged and
+        updateShape of the liquids and waterlogged blocks around them."""
+        liquid, fluid_type = self.t.liquid, self.t.type
+        for pos in positions:
+            pos = tuple(pos)
+            state = self.get(pos)
+            if liquid[state]:
+                self._liquid_updated(pos, state)
+            x, y, z = pos
+            for dx, dy, dz in OFFSET:
+                near = (x + dx, y + dy, z + dz)
+                state = self.get(near)
+                if liquid[state]:
+                    self._liquid_updated(near, state)
+                elif fluid_type[state]:
+                    self.schedule(near, WATER)
+
+    def _liquid_updated(self, pos, state: int):
+        """LiquidBlock: shouldSpreadLiquid, then a fluid tick."""
+        fluid = self.t.type[state]
+        if fluid >= LAVA:
+            x, y, z = pos
+            on_soul_soil = self._name((x, y - 1, z)) == "minecraft:soul_soil"
+            for direction in (UP, NORTH, SOUTH, WEST, EAST):
+                near = self._rel(pos, direction)
+                if self.t.type[self.get(near)] in (WATER, FLOWING_WATER):
+                    self._harden(pos, "obsidian" if fluid == LAVA else "cobblestone")
+                    return
+                if on_soul_soil and self._name(near) == "minecraft:blue_ice":
+                    self._harden(pos, "basalt")
+                    return
+        self.schedule(pos, fluid)
+
+    def _harden(self, pos, name: str):
+        self.set_block(pos, BLOCK_NAME_TO_DEFAULT_STATE["minecraft:" + name])
+        self._fizz(pos)
+
+    def _fizz(self, pos):
+        self.effects.append(("level_event", {"pos": pos, "event": LEVEL_EVENT_LAVA_FIZZ}))
+
+    def _name(self, pos) -> str:
+        return STATE_ID_TO_BLOCK.get(self.get(pos), ("minecraft:air", {}))[0]
+
+    @staticmethod
+    def _rel(pos, direction: int):
+        dx, dy, dz = OFFSET[direction]
+        return (pos[0] + dx, pos[1] + dy, pos[2] + dz)
+
+    # ------------------------------------------------------------------ tick
+
+    def begin_tick(self):
+        """The game time goes on (before the redstone tick, which may schedule fluid ticks)."""
         self.tick_count += 1
 
-        if not self.pending_flows:
+    def tick(self):
+        """LevelTicks.tick for the fluids."""
+        self._check_new_chunk()
+        heap = self._heap
+        due = []
+        while heap and heap[0][0] <= self.tick_count and len(due) < MAX_TICKS_PER_GAME_TICK:
+            _, _, pos, fluid = heapq.heappop(heap)
+            due.append((pos, fluid))
+        try:
+            for pos, fluid in due:
+                self._scheduled.discard((pos, fluid))
+                state = self.get(pos)
+                if self.t.type[state] == fluid:         # ServerLevel.tickFluid
+                    self._tick_fluid(pos, state)
+        finally:
+            self._flush()
+
+    def _tick_fluid(self, pos, state: int):
+        """FlowingFluid.tick"""
+        t = self.t
+        fluid = (t.type[state], t.amount[state], bool(t.falling[state]))
+        if fluid[0] in (FLOWING_WATER, FLOWING_LAVA):
+            new = self._new_liquid(pos, state, fluid[0])
+            if new[0] == EMPTY:
+                self.set_block(pos, AIR)
+                return
+            if new != fluid:
+                # setBlock with flag 2, scheduleTick and updateNeighborsAt. Lava's longer spread delay
+                # has no effect in vanilla either: LiquidBlock.onPlace has already scheduled this tick.
+                fluid = new
+                state = legacy_block(*new)
+                self.set_block(pos, state)
+                state = self.get(pos)
+        self._spread(pos, state, fluid)
+
+    # ------------------------------------------------------------- spreading
+
+    def _drop_off(self, fluid: int) -> int:
+        return 1 if fluid <= FLOWING_WATER or self.ultra_warm else 2
+
+    def _slope_distance(self, fluid: int) -> int:
+        return 4 if fluid <= FLOWING_WATER or self.ultra_warm else 2
+
+    def _passes(self, direction: int, state: int, other: int) -> bool:
+        """canPassThroughWall: no full face between the two blocks."""
+        faces = self.t.faces
+        a, b = faces[state], faces[other]
+        return not (a == 63 or b == 63 or a >> direction & 1 or b >> OPPOSITE[direction] & 1)
+
+    def _can_hold(self, state: int, fluid: int) -> bool:
+        """canHoldFluid: waterloggable blocks only take a water source."""
+        t = self.t
+        if t.container[state]:
+            return fluid == WATER and (state in t.waterlogged or self._is_waterlogged(state))
+        return bool(t.holds[state])
+
+    @staticmethod
+    def _is_waterlogged(state: int) -> bool:
+        return STATE_ID_TO_BLOCK[state][1].get("waterlogged") == "true"
+
+    def _can_replace(self, state: int, fluid: int, direction: int) -> bool:
+        """FluidState.canBeReplacedWith for the fluid already at the target (state)."""
+        there = self.t.type[state]
+        if there == EMPTY:
+            return True
+        if there <= FLOWING_WATER:
+            return direction == DOWN and fluid >= LAVA
+        return fluid in (WATER, FLOWING_WATER)
+
+    def _can_spread_to(self, pos, state, direction: int, to, to_state: int, fluid: int) -> bool:
+        there = self.t.type[to_state]
+        if not self._can_replace(to_state, fluid, direction):
+            return False
+        if there >= LAVA and self.t.amount[to_state] < 4 and not _same(self.t.type[self.get(self._rel(to, UP))], there):
+            return False                                # LavaFluid: height >= 0.44444445
+        return self._passes(direction, state, to_state) and self._can_hold(to_state, fluid)
+
+    def _is_source(self, state: int, fluid: int) -> bool:
+        """isSourceBlockOfThisType"""
+        return self.t.type[state] in (WATER, LAVA) and _same(self.t.type[state], fluid)
+
+    def _new_liquid(self, pos, state: int, fluid: int):
+        """getNewLiquid: the fluid state the neighbours give this position."""
+        t = self.t
+        highest = sources = 0
+        for direction in HORIZONTAL:
+            near = self.get(self._rel(pos, direction))
+            if _same(t.type[near], fluid) and self._passes(direction, state, near):
+                if t.type[near] in (WATER, LAVA):
+                    sources += 1
+                highest = max(highest, t.amount[near])
+        water = fluid <= FLOWING_WATER
+        if sources >= 2 and (self._rule("waterSourceConversion", True) if water
+                             else self._rule("lavaSourceConversion", False)):
+            below = self.get(self._rel(pos, DOWN))
+            if t.solid[below] or self._is_source(below, fluid):
+                return (WATER if water else LAVA, 8, False)
+        flowing = FLOWING_WATER if water else FLOWING_LAVA
+        above = self.get(self._rel(pos, UP))
+        if _same(t.type[above], fluid) and self._passes(UP, state, above):
+            return (flowing, 8, True)
+        amount = highest - self._drop_off(fluid)
+        return NO_FLUID if amount <= 0 else (flowing, amount, False)
+
+    def _is_hole(self, state: int, below: int, fluid: int) -> bool:
+        """isWaterHole: the fluid can go down here."""
+        if not self._passes(DOWN, state, below):
+            return False
+        flowing = FLOWING_WATER if fluid <= FLOWING_WATER else FLOWING_LAVA
+        return _same(self.t.type[below], fluid) or self._can_hold(below, flowing)
+
+    def _spread(self, pos, state: int, fluid):
+        below_pos = self._rel(pos, DOWN)
+        below = self.get(below_pos)
+        new = self._new_liquid(below_pos, below, fluid[0])
+        if self._can_spread_to(pos, state, DOWN, below_pos, below, new[0]):
+            self._spread_to(below_pos, below, DOWN, new)
+            around = sum(self._is_source(self.get(self._rel(pos, d)), fluid[0]) for d in HORIZONTAL)
+            if around >= 3:
+                self._spread_to_sides(pos, state, fluid)
+        elif fluid[0] in (WATER, LAVA) or not self._is_hole(state, below, fluid[0]):
+            self._spread_to_sides(pos, state, fluid)
+
+    def _spread_to_sides(self, pos, state: int, fluid):
+        amount = 7 if fluid[2] else fluid[1] - self._drop_off(fluid[0])
+        if amount <= 0:
             return
-
-        # Process flows that are due
-        remaining = []
-        processed = set()
-
-        for entry in self.pending_flows:
-            x, y, z, scheduled_tick, fluid_type = entry
-
-            if scheduled_tick > self.tick_count:
-                remaining.append(entry)
+        targets = self._spread_targets(pos, state, fluid[0])
+        for direction in (NORTH, SOUTH, WEST, EAST):            # EnumMap order
+            new = targets.get(direction)
+            if new is None:
                 continue
+            to = self._rel(pos, direction)
+            to_state = self.get(to)
+            if self._can_spread_to(pos, state, direction, to, to_state, new[0]):
+                self._spread_to(to, to_state, direction, new)
 
-            # Avoid processing the same position multiple times per tick
-            pos_key = (x, y, z)
-            if pos_key in processed:
+    def _spread_targets(self, pos, state: int, fluid: int) -> dict:
+        """getSpread: the sides nearest to a way down, or all of them."""
+        best = 1000
+        result: dict = {}
+        states: dict = {}
+        holes: dict = {}
+        for direction in HORIZONTAL:
+            to = self._rel(pos, direction)
+            to_state = states[to] = self.get(to)
+            new = self._new_liquid(to, to_state, fluid)
+            if not self._can_pass(state, direction, to_state, new[0], fluid):
                 continue
-            processed.add(pos_key)
+            if self._hole_at(to, to_state, fluid, holes):
+                distance = 0
+            else:
+                # farther than the best side so far does not count
+                limit = min(best, self._slope_distance(fluid))
+                distance = self._slope(to, to_state, OPPOSITE[direction], limit, fluid, states, holes)
+            if distance < best:
+                result.clear()
+            if distance <= best:
+                result[direction] = new
+                best = distance
+        return result
 
-            # Get current block at position
-            current = self.server.get_block_at(x, y, z)
-            if current is None or current == AIR:
-                # Fluid was removed, skip
-                continue
+    def _can_pass(self, state: int, direction: int, to_state: int, new: int, fluid: int) -> bool:
+        """canPassThrough"""
+        return (not self._is_source(to_state, fluid) and self._passes(direction, state, to_state)
+                and self._can_hold(to_state, new))
 
-            is_water = _is_water(current)
-            is_lava = _is_lava(current)
+    def _hole_at(self, pos, state: int, fluid: int, holes: dict) -> bool:
+        hole = holes.get(pos)
+        if hole is None:
+            hole = holes[pos] = self._is_hole(state, self.get(self._rel(pos, DOWN)), fluid)
+        return hole
 
-            if not is_water and not is_lava:
-                # Not a fluid anymore, skip
-                continue
+    def _slope(self, start, state: int, back: int, limit: int, fluid: int, states: dict, holes: dict) -> int:
+        """getSlopeDistance(start, 1, back): steps from the fluid to the nearest hole beyond ``start``, 1000
+        when there is none within ``limit``. Vanilla walks every path; the shortest one is found breadth first."""
+        flowing = FLOWING_WATER if fluid <= FLOWING_WATER else FLOWING_LAVA
+        frontier, seen = [(start, state)], {start}
+        for distance in range(1, limit + 1):
+            reached = []
+            for pos, state in frontier:
+                for direction in HORIZONTAL:
+                    if direction == back:
+                        continue
+                    to = self._rel(pos, direction)
+                    if to in seen:
+                        continue
+                    to_state = states.get(to)
+                    if to_state is None:
+                        to_state = states[to] = self.get(to)
+                    if self._can_pass(state, direction, to_state, flowing, fluid):
+                        if self._hole_at(to, to_state, fluid, holes):
+                            return distance
+                        seen.add(to)
+                        reached.append((to, to_state))
+            frontier, back = reached, None
+        return 1000
 
-            actual_type = "water" if is_water else "lava"
-            self._process_flow(x, y, z, current, actual_type, remaining)
+    def _spread_to(self, pos, state: int, direction: int, new):
+        """spreadTo"""
+        t = self.t
+        lava = new[0] >= LAVA
+        if lava and direction == DOWN and t.type[state] in (WATER, FLOWING_WATER):
+            if t.liquid[state]:
+                self.set_block(pos, self._stone)
+            self._fizz(pos)
+            return
+        if t.container[state]:
+            wet = t.waterlogged.get(state)              # SimpleWaterloggedBlock.placeLiquid
+            if wet is not None and new[0] == WATER:
+                self.set_block(pos, wet)
+                self.schedule(pos, WATER)
+            return
+        if state not in t.air:                          # beforeDestroyingBlock
+            if lava:
+                self._fizz(pos)
+            elif not t.liquid[state]:
+                self.effects.append(("drop", {"pos": pos, "state": state}))
+        self.set_block(pos, legacy_block(*new))
 
-        self.pending_flows = remaining
+    # ----------------------------------------------- fluids of new chunks
 
-    def _process_flow(self, x: int, y: int, z: int, current_state: int,
-                       fluid_type: str, remaining: list):
-        """Process flow for a single fluid block."""
-        from world.editing import set_world_block
+    def _check_new_chunk(self):
+        """LevelChunk.postProcessGeneration ticks the generated fluids that can flow away. Chunks saved by
+        a PyMC without these rules get the same check once: their water may hang in the air."""
+        pending = getattr(self.server.world_storage, "unsettled_fluids", None)
+        if not pending:
+            return
+        while pending:
+            key = pending.pop()
+            chunk = self.server.world_storage.peek_generated_chunk(*key)
+            if chunk is not None:           # a chunk that left the cache is queued again when it is loaded
+                for pos, fluid in self._unstable_fluids(*key, chunk):
+                    self.schedule(pos, fluid, 1)
+                return                      # one chunk per tick
 
-        level = _get_fluid_level(current_state)
-        is_source = (level == 0)
-        is_falling = level >= 8  # 下落中的流体 (level 8-15)
-        speed = WATER_FLOW_SPEED if fluid_type == "water" else (LAVA_FLOW_SPEED_NETHER if self.dimension == "the_nether" else LAVA_FLOW_SPEED)
-        max_dist = WATER_MAX_DISTANCE if fluid_type == "water" else (LAVA_MAX_DISTANCE_NETHER if self.dimension == "the_nether" else LAVA_MAX_DISTANCE)
+    def _unstable_fluids(self, cx: int, cz: int, chunk):
+        """Flowing fluids, and sources next to or above a block they can flow into. At the chunk border
+        only the neighbours in memory are looked at; the other ones do it when their turn comes."""
+        t = self.t
+        liquids, open_states, fluid_type = t.liquid_states, t.open_states, t.type
+        peek = self.server.world_storage.peek_generated_chunk
+        beside = {d: peek(cx + OFFSET[d][0], cz + OFFSET[d][2]) for d in HORIZONTAL}
+        x0, z0 = cx * 16, cz * 16
+        found = []
 
-        # 1. Try flowing down first
-        if y - 1 >= MIN_Y:
-            below = self.server.get_block_at(x, y - 1, z)
-            if below is not None:
-                # Check for water-lava interaction
-                if fluid_type == "water" and _is_lava(below):
-                    lava_level = _get_fluid_level(below)
-                    if lava_level == 0:
-                        # Lava source -> obsidian
-                        set_world_block(self.server, x, y - 1, z, OBSIDIAN)
-                        self._notify_fluid_update(x, y - 1, z, OBSIDIAN)
-                    else:
-                        # Flowing lava -> cobblestone
-                        set_world_block(self.server, x, y - 1, z, COBBLESTONE)
-                        self._notify_fluid_update(x, y - 1, z, COBBLESTONE)
-                elif fluid_type == "lava" and _is_water(below):
-                    lava_level = _get_fluid_level(current_state)
-                    if lava_level == 0:
-                        set_world_block(self.server, x, y - 1, z, OBSIDIAN)
-                        self._notify_fluid_update(x, y - 1, z, OBSIDIAN)
-                    else:
-                        set_world_block(self.server, x, y - 1, z, STONE)
-                        self._notify_fluid_update(x, y - 1, z, STONE)
-                elif _is_air_or_fluid_passable(below, fluid_type) and not _is_fluid(below):
-                    # Downward flow is a falling state, never a new source.
-                    if fluid_type == "water":
-                        new_state = _get_water_state(0, falling=True)
-                    else:
-                        new_state = _get_lava_state(0, falling=True)
+        def add(x, y, z, state):
+            found.append(((x0 + x, y - 64, z0 + z), fluid_type[state]))
 
-                    set_world_block(self.server, x, y - 1, z, new_state)
-                    self._notify_fluid_update(x, y - 1, z, new_state)
-                    remaining.append((x, y - 1, z, self.tick_count + speed, fluid_type))
-                elif _is_fluid(below) and below != current_state:
-                    # Different fluid below - schedule check
-                    pass
-
-        # 2. Horizontal flow (only if can't flow down OR is source)
-        # 下落中的流体落地后按等级 1 向四周扩散
-        if is_source or is_falling or level < max_dist:
-            new_level = 1 if (is_source or is_falling) else level + 1
-
-            for dx, dz in [(1, 0), (-1, 0), (0, 1), (0, -1)]:
-                nx, nz = x + dx, z + dz
-                neighbor = self.server.get_block_at(nx, y, nz)
-
-                if neighbor is None:
+        for y, layer in enumerate(chunk):
+            below_layer = chunk[y - 1] if y else None
+            for z, row in enumerate(layer):
+                if liquids.isdisjoint(row):
                     continue
-
-                # Check for water-lava interaction
-                if fluid_type == "water" and _is_lava(neighbor):
-                    lava_level = _get_fluid_level(neighbor)
-                    if lava_level == 0:
-                        # Lava source -> obsidian
-                        set_world_block(self.server, nx, y, nz, OBSIDIAN)
-                        self._notify_fluid_update(nx, y, nz, OBSIDIAN)
-                    else:
-                        # Flowing lava -> cobblestone
-                        set_world_block(self.server, nx, y, nz, COBBLESTONE)
-                        self._notify_fluid_update(nx, y, nz, COBBLESTONE)
+                near = [r for r in (below_layer and below_layer[z], layer[z - 1] if z else None,
+                                    layer[z + 1] if z < 15 else None, row) if r is not None]
+                exposed = not all(open_states.isdisjoint(r) for r in near)
+                for x, state in enumerate(row):
+                    if state in liquids and (
+                            fluid_type[state] in (FLOWING_WATER, FLOWING_LAVA)
+                            or (exposed and any(r[x] in open_states for r in near[:-1]))
+                            or (exposed and ((x and row[x - 1] in open_states)
+                                             or (x < 15 and row[x + 1] in open_states)))):
+                        add(x, y, z, state)
+            for direction, other in beside.items():
+                if other is None:
                     continue
-
-                if fluid_type == "lava" and _is_water(neighbor):
-                    lava_level = _get_fluid_level(current_state)
-                    if lava_level == 0:
-                        set_world_block(self.server, nx, y, nz, OBSIDIAN)
-                        self._notify_fluid_update(nx, y, nz, OBSIDIAN)
+                theirs = other[y]
+                for i in range(16):
+                    if direction in (NORTH, SOUTH):
+                        z, oz = (0, 15) if direction == NORTH else (15, 0)
+                        mine, its = layer[z][i], theirs[oz][i]
+                        x, ox = i, i
                     else:
-                        set_world_block(self.server, nx, y, nz, STONE)
-                        self._notify_fluid_update(nx, y, nz, STONE)
-                    continue
+                        x, ox = (0, 15) if direction == WEST else (15, 0)
+                        mine, its = layer[i][x], theirs[i][ox]
+                        z, oz = i, i
+                    if mine in liquids and its in open_states:
+                        add(x, y, z, mine)
+                    elif its in liquids and mine in open_states:
+                        add(ox + OFFSET[direction][0] * 16, y, oz + OFFSET[direction][2] * 16, its)
+        return found
 
-                # Flow into air/passable blocks
-                if _is_air_or_fluid_passable(neighbor, fluid_type):
-                    # Check if there's already a same-type fluid with lower level
-                    if _is_fluid(neighbor):
-                        n_level = _get_fluid_level(neighbor)
-                        n_type = "water" if _is_water(neighbor) else "lava"
-                        if n_type == fluid_type and n_level <= new_level:
-                            continue  # Already have equal or better flow
+    # ----------------------------------------------------------- persistence
 
-                    # 无限水源: 水平相邻 >=2 个水源且下方为固体/水源时,
-                    # 流入的水直接成为水源 (仅水, 岩浆不适用)
-                    if fluid_type == "water" and self._can_form_infinite_source(nx, y, nz):
-                        new_state = WATER
-                    elif fluid_type == "water":
-                        new_state = _get_water_state(new_level)
-                    else:
-                        new_state = _get_lava_state(new_level)
+    def _path(self):
+        world_dir = getattr(getattr(self.server, "world_storage", None), "world_dir", None)
+        return None if world_dir is None else os.path.join(str(world_dir), self.TICKS_FILE)
 
-                    set_world_block(self.server, nx, y, nz, new_state)
-                    self._notify_fluid_update(nx, y, nz, new_state)
-                    remaining.append((nx, y, nz, self.tick_count + speed, fluid_type))
+    def save(self):
+        """Store the pending ticks (vanilla keeps them in the chunks)."""
+        path = self._path()
+        if path is None:
+            return
+        rows = [[*pos, TYPE_NAMES[fluid], max(1, due - self.tick_count)] for due, _, pos, fluid in sorted(self._heap)]
+        try:
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump({"ticks": rows}, f)
+            os.replace(path + ".tmp", path)
+        except OSError as e:
+            logger.warning(f"Could not save scheduled fluid ticks: {e}")
 
-        # 3. Check if this flowing block should dry up
-        # A flowing block without a source feeding it should eventually dry up
-        if not is_source:
-            has_source_neighbor = False
-            for dx, dy, dz in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]:
-                nx, ny, nz = x + dx, y + dy, z + dz
-                if ny < MIN_Y or ny > MAX_Y:
-                    continue
-                neighbor = self.server.get_block_at(nx, ny, nz)
-                if neighbor is not None:
-                    if fluid_type == "water" and _is_water(neighbor):
-                        n_level = _get_fluid_level(neighbor)
-                        # 正上方的下落水柱也是合法供给方
-                        if n_level < level or (dy == 1 and n_level >= 8):
-                            has_source_neighbor = True
-                            break
-                    elif fluid_type == "lava" and _is_lava(neighbor):
-                        n_level = _get_fluid_level(neighbor)
-                        if n_level < level or (dy == 1 and n_level >= 8):
-                            has_source_neighbor = True
-                            break
+    def _load(self):
+        path = self._path()
+        if path is None or not os.path.exists(path):
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                rows = json.load(f).get("ticks", [])
+        except (OSError, ValueError):
+            return
+        for x, y, z, name, delay in rows:
+            if name in TYPE_NAMES:
+                self.schedule((int(x), int(y), int(z)), TYPE_NAMES.index(name), max(1, int(delay)))
 
-            if not has_source_neighbor:
-                # This flowing block has no source feeding it - dry up
-                set_world_block(self.server, x, y, z, AIR)
-                self._notify_fluid_update(x, y, z, AIR)
 
-                # Schedule neighbors to re-check
-                for dx, dz in [(1, 0), (-1, 0), (0, 1), (0, -1)]:
-                    nx, nz = x + dx, z + dz
-                    neighbor = self.server.get_block_at(nx, y, nz)
-                    if neighbor is not None and _is_fluid(neighbor):
-                        n_type = "water" if _is_water(neighbor) else "lava"
-                        n_speed = WATER_FLOW_SPEED if n_type == "water" else (LAVA_FLOW_SPEED_NETHER if self.dimension == "the_nether" else LAVA_FLOW_SPEED)
-                        remaining.append((nx, y, nz, self.tick_count + n_speed, n_type))
-
-    def _can_form_infinite_source(self, x: int, y: int, z: int) -> bool:
-        """
-        判断流入 (x, y, z) 的水是否应形成无限水源。
-
-        原版规则: 下方是固体方块或水源, 且水平相邻有 >= 2 个水源。
-        """
-        below = self.server.get_block_at(x, y - 1, z)
-        if below is None:
-            return False
-        below_is_base = _is_solid(below) or (
-            _is_water(below) and _get_fluid_level(below) == 0
-        )
-        if not below_is_base:
-            return False
-
-        source_count = 0
-        for dx, dz in [(1, 0), (-1, 0), (0, 1), (0, -1)]:
-            neighbor = self.server.get_block_at(x + dx, y, z + dz)
-            if neighbor is not None and _is_water(neighbor):
-                if _get_fluid_level(neighbor) == 0:
-                    source_count += 1
-        return source_count >= 2
-
-    def _notify_fluid_update(self, x: int, y: int, z: int, new_state: int):
-        """Record a fluid update for broadcasting."""
-        self.server._fluid_updates = getattr(self.server, '_fluid_updates', [])
-        self.server._fluid_updates.append((x, y, z, new_state))
-
+def notify(server, positions):
+    """Blocks changed outside the fluid code."""
+    fluids = getattr(server, "fluid_system", None)
+    if fluids is not None and positions:
+        fluids.blocks_changed(positions)

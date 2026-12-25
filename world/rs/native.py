@@ -739,6 +739,8 @@ class NativeRedstoneEngine(RedstoneEngine):
                 storage.save_generated_chunk(cx, cz, chunk)
                 invalidate(self.server, cx, cz)
         self.visual_updates.extend((x, y, z, s) for (x, y, z), s in final.items())
+        from ..fluids import notify
+        notify(self.server, list(final))
 
     def drain_block_actions(self) -> list:
         actions, self.block_actions = self.block_actions, []

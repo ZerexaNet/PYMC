@@ -345,14 +345,6 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
         for ux, uy, uz, new_state in server.redstone_engine.get_visual_updates():
             await _broadcast_block_change(server, ux, uy, uz, new_state)
 
-    # Notify fluid system
-    if hasattr(server, 'fluid_system') and server.fluid_system:
-        from world.fluids import _is_fluid
-        if _is_fluid(current):
-            server.fluid_system.on_fluid_remove(x, y, z)
-        else:
-            server.fluid_system.on_fluid_remove(x, y, z)
-
     # Generate drops
     if conn.gamemode in ("survival", "adventure"):
         # Get the held tool
@@ -773,14 +765,6 @@ async def _use_item_on(conn: Connection, server, hand: int,
     if server.redstone_engine:
         for ux, uy, uz, new_state in server.redstone_engine.get_visual_updates():
             await _broadcast_block_change(server, ux, uy, uz, new_state)
-
-    # Notify fluid system
-    if hasattr(server, 'fluid_system') and server.fluid_system:
-        from world.fluids import _is_water, _is_lava
-        if _is_water(block_state):
-            server.fluid_system.on_fluid_place(place_x, place_y, place_z, "water")
-        elif _is_lava(block_state):
-            server.fluid_system.on_fluid_place(place_x, place_y, place_z, "lava")
 
     # Create container for container blocks
     if placed_name in ("minecraft:chest", "minecraft:trapped_chest"):

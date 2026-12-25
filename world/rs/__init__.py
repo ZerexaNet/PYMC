@@ -116,8 +116,11 @@ class RedstoneEngine:
         self._log_errors()
         self._handle_effects()
         level.flush()
-        self.visual_updates.extend((x, y, z, s) for (x, y, z), s in level.client_changes.items())
-        level.client_changes.clear()
+        changed, level.client_changes = level.client_changes, {}
+        self.visual_updates.extend((x, y, z, s) for (x, y, z), s in changed.items())
+        if changed:
+            from ..fluids import notify
+            notify(self.server, list(changed))
         if level.game_events:
             from .. import vibrations
             events, level.game_events = level.game_events, []

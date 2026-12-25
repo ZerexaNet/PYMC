@@ -54,7 +54,7 @@ import threading
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from .chunk_io import serialize_chunk, deserialize_chunk_with_biomes
+from .chunk_io import serialize_chunk, deserialize_chunk_with_biomes, fluids_unsettled
 from .blocks import AIR, WATER, LAVA, CACTUS, FIRE
 
 logger = logging.getLogger("pymc.storage")
@@ -943,6 +943,8 @@ class WorldStorage:
         # 已解码区块的 LRU 缓存
         self._decoded: OrderedDict = OrderedDict()
         self._decoded_lock = threading.Lock()
+        # chunks whose generated fluids FluidSystem has not checked yet
+        self.unsettled_fluids: set[tuple[int, int]] = set()
         # Region files are read, modified and written from the event loop and
         # from chunk-generation worker threads: serialize all region access so
         # two writers never race on the same .tmp file or a half-built region.
@@ -1119,6 +1121,12 @@ class WorldStorage:
         loaded = self.load_generated_chunk_with_biomes(cx, cz)
         return loaded[0] if loaded is not None else None
 
+    def peek_generated_chunk(self, cx: int, cz: int):
+        """The block array when it is in memory, without loading it or keeping it there longer."""
+        with self._decoded_lock:
+            entry = self._decoded.get((cx, cz))
+        return None if entry is None else entry[0]
+
     def load_generated_chunk_with_biomes(self, cx: int, cz: int):
         """
         加载区块方块数组和 biome section ids。
@@ -1135,6 +1143,8 @@ class WorldStorage:
         decoded = deserialize_chunk_with_biomes(raw)
         if decoded is None or decoded[0] is None:
             return None
+        if fluids_unsettled(raw):
+            self.unsettled_fluids.add((cx, cz))
         self._decoded_cache_put((cx, cz), decoded[0], decoded[1])
         return decoded
 
@@ -1159,11 +1169,14 @@ class WorldStorage:
             previous = self._decoded_cache_get((cx, cz))
             if previous is not None:
                 chunk_biomes = previous[1]
+        if self.load_chunk(cx, cz) is None:
+            self.unsettled_fluids.add((cx, cz))         # newly generated
         self._decoded_cache_put((cx, cz), chunk_blocks, chunk_biomes)
         self.save_chunk(
             cx,
             cz,
-            serialize_chunk(chunk_blocks, chunk_x=cx, chunk_z=cz, chunk_biomes=chunk_biomes)
+            serialize_chunk(chunk_blocks, chunk_x=cx, chunk_z=cz, chunk_biomes=chunk_biomes,
+                            fluids_settled=(cx, cz) not in self.unsettled_fluids)
         )
 
     def flush(self):
