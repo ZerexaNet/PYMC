@@ -52,7 +52,7 @@ def find_lightning_rod(server, x: int, y: int, z: int, now: int = 0):
         for cz in range((z - RANGE) >> 4, ((z + RANGE) >> 4) + 1):
             if (cx, cz) not in loaded:
                 continue
-            for rx, ry, rz in _RODS.positions(server, cx, cz, now) or ():
+            for rx, ry, rz in _RODS.positions(server, cx, cz) or ():
                 d = (rx - x) ** 2 + (ry - y) ** 2 + (rz - z) ** 2
                 if d > RANGE * RANGE or (best_d is not None and d >= best_d):
                     continue

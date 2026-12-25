@@ -85,14 +85,16 @@ class SchedulingTests(_Base):
         self.assertEqual(self.rt.ticking_chunks(self.server), [(0, 0), (5, 5), (7, 0)])
 
     def test_section_cache(self):
+        from world.block_index import scan_chunk
         from world.editing import set_world_block
         chunk = self.server.world_storage.load_generated_chunk(0, 0)
-        self.assertEqual(self.rt.ticking_sections(chunk, self.rt.ticking_states()), ())
-        self.server._random_tick_sections = {(0, 0): (0, ())}
+        cells = scan_chunk(self.server, 0, 0, chunk)["random_ticks"]
+        self.assertEqual(cells.sections, ())
         set_world_block(self.server, 3, 100, 3, self.a.S("wheat"))
-        self.assertNotIn((0, 0), self.server._random_tick_sections)   # invalidated by the edit
-        chunk = self.server.world_storage.load_generated_chunk(0, 0)
-        self.assertEqual(self.rt.ticking_sections(chunk, self.rt.ticking_states()), (10,))  # y 96..111
+        self.assertEqual((dict(cells), cells.sections), ({164 << 8 | 3 << 4 | 3: self.a.S("wheat")}, (10,)))      # y 96..111
+        self.rt.invalidate(self.server, 0, 0)
+        self.assertIsNone(self.rt._TICKING.cells(self.server, 0, 0))
+        self.assertEqual(scan_chunk(self.server, 0, 0, chunk)["random_ticks"], cells)
 
     def test_ticking_states(self):
         table = self.rt.ticking_states()

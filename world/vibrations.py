@@ -180,7 +180,7 @@ def post(server, event: str, point, entity=None, state: int | None = None) -> No
         for cz in range((bz - MAX_RADIUS) >> 4, ((bz + MAX_RADIUS) >> 4) + 1):
             if not _chunk_loaded(players, cx, cz):
                 continue
-            for pos in _INDEX.positions(server, cx, cz, now) or ():
+            for pos in _INDEX.positions(server, cx, cz) or ():
                 squared = (pos[0] - bx) ** 2 + (pos[1] - by) ** 2 + (pos[2] - bz) ** 2
                 if squared <= MAX_RADIUS * MAX_RADIUS:
                     _handle_event(server, pos, squared, event, point, entity, now)
@@ -319,7 +319,7 @@ def entities_moved(server, entities) -> None:
         if entity.on_ground and (entity.kind != "item" or (entity.age_ticks + entity.entity_id) % 4 == 0
                                  or entity.vx ** 2 + entity.vz ** 2 > 1.0e-5):
             under = _floor((entity.x, entity.y - 0.2, entity.z))
-            if _INDEX.positions(server, under[0] >> 4, under[2] >> 4, now):
+            if _INDEX.positions(server, under[0] >> 4, under[2] >> 4):
                 step_on(server, entity, under)
 
 

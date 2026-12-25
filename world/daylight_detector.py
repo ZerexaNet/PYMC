@@ -22,7 +22,7 @@ PyMC only has the overworld, which has sky light.
 
 Detectors are found in the chunks loaded by players (block entities tick in all loaded
 chunks within simulation distance; PyMC uses "loaded by a player" for that), with a
-per-chunk cache (world/block_index.py) that world edits drop.
+per-chunk cache (world/block_index.py) that world edits update.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from .block_index import ChunkBlockIndex, player_chunks
 
 DETECTOR = "minecraft:daylight_detector"
 INTERVAL = 20
-SCANS_PER_TICK = 16     # chunks scanned per tick (the rest wait for a later tick)
+SCANS_PER_TICK = 4     # chunks scanned per tick (the rest wait for a later tick)
 
 
 def f32(x: float) -> float:
@@ -152,10 +152,10 @@ async def tick(server, game_time: int) -> None:
     changes = []
     scans = 0
     for cx, cz in player_chunks(server):
-        rescan = _INDEX.stale(server, cx, cz, game_time) and scans < SCANS_PER_TICK
+        rescan = _INDEX.stale(server, cx, cz) and scans < SCANS_PER_TICK
         if rescan:
             scans += 1
-        positions = _INDEX.positions(server, cx, cz, game_time, rescan=rescan)
+        positions = _INDEX.positions(server, cx, cz, rescan=rescan)
         for x, y, z in positions or ():
             from .editing import get_world_block
             state = get_world_block(server, x, y, z)

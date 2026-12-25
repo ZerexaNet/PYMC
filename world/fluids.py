@@ -23,7 +23,9 @@ import json
 import logging
 import os
 from functools import lru_cache
+from itertools import chain
 
+from . import block_index
 from .blocks import AIR
 from .chunk_io import BLOCK_KEY_TO_STATE_ID, BLOCK_NAME_TO_DEFAULT_STATE, STATE_ID_TO_BLOCK
 
@@ -173,6 +175,7 @@ class FluidSystem:
         row[x & 15] = state
         self._dirty[key] = chunk
         self.changes[pos] = None
+        block_index.changed(self.server, ((x, y, z, state),))
         engine = getattr(self.server, "redstone_engine", None)
         if engine is not None:
             engine.on_block_change(x, y, z, old, state, by_player=False, flags=flags)
@@ -183,11 +186,9 @@ class FluidSystem:
         """Save the chunks changed in this tick, each once."""
         if not self._dirty:
             return
-        from .random_ticks import invalidate
         dirty, self._dirty = self._dirty, {}
         for (cx, cz), chunk in dirty.items():
             self.server.world_storage.save_generated_chunk(cx, cz, chunk)
-            invalidate(self.server, cx, cz)
 
     def _rule(self, name: str, default: bool) -> bool:
         rules = getattr(self.server, "gamerules", None)
@@ -497,6 +498,7 @@ class FluidSystem:
             key = pending.pop()
             chunk = self.server.world_storage.peek_generated_chunk(*key)
             if chunk is not None:           # a chunk that left the cache is queued again when it is loaded
+                self.server.world_storage.fluids_checked(key)
                 for pos, fluid in self._unstable_fluids(*key, chunk):
                     self.schedule(pos, fluid, 1)
                 return                      # one chunk per tick
@@ -515,6 +517,10 @@ class FluidSystem:
             found.append(((x0 + x, y - 64, z0 + z), fluid_type[state]))
 
         for y, layer in enumerate(chunk):
+            if liquids.isdisjoint(chain.from_iterable(layer)):
+                if not any(other and not liquids.isdisjoint(chain.from_iterable(other[y]))
+                           for other in beside.values()):
+                    continue
             below_layer = chunk[y - 1] if y else None
             for z, row in enumerate(layer):
                 if liquids.isdisjoint(row):

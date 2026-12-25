@@ -88,14 +88,16 @@ def _save_dirty_chunks(
 ):
     for chunk_x, chunk_z in dirty_chunks:
         chunk_blocks = chunk_cache[(chunk_x, chunk_z)]
-        biome_sampler = getattr(server, "biome_sampler", None)
+        # a block change leaves the biomes alone; they are only made for a chunk that was not stored yet
+        known = getattr(server.world_storage, "has_biomes", None)
+        biome_sampler = getattr(server, "biome_sampler", None) if known is None or not known(chunk_x, chunk_z) else None
         chunk_biomes = (biome_sampler.build_chunk_biome_sections(chunk_x, chunk_z, chunk_blocks)
                         if biome_sampler is not None else None)
         server.world_storage.save_generated_chunk(chunk_x, chunk_z, chunk_blocks, chunk_biomes)
-    from .random_ticks import invalidate
-    for chunk_x, chunk_z in dirty_chunks:
-        invalidate(server, chunk_x, chunk_z)
     changes = chunk_cache.pop(_CHANGES, None)
+    if changes:
+        from .block_index import changed
+        changed(server, [(x, y, z, new) for x, y, z, _, new in changes])
     _notify_redstone(server, changes, flags, by_player)
     if changes and len(changes) <= NOTIFY_LIMIT:
         from .fluids import notify

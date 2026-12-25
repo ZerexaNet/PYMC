@@ -187,11 +187,11 @@ class NativeExplosions(unittest.TestCase):
             # the Python version draws one value per ray from its generator; give C++ the same values
             py = set(explosion.affected_blocks(get_block, *center, power, random.Random(seed + 100)))
             r = random.Random(seed + 100)
-            nat = native.explosion_blocks(get_chunk, *center, power, [r.random() for _ in range(1352)])
+            ctx = native.ExplosionChunks(get_chunk, *center, power)
+            nat = ctx.blocks([r.random() for _ in range(1352)])
             total += len(py)
             self.assertEqual(len(nat), len(set(nat)))
             self.assertEqual(py, set(nat), f"seed {seed}")
-            ctx = native.ExposureContext(get_chunk, center[0], center[1], center[2], power * 2)
             for _ in range(10):
                 fx, fy, fz = center[0] + rng.uniform(-6, 6), center[1] + rng.uniform(-3, 3), center[2] + rng.uniform(-6, 6)
                 box = ((fx - 0.3, fy, fz - 0.3), (fx + 0.3, fy + 1.8, fz + 0.3))

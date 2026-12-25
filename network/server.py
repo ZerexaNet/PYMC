@@ -4,6 +4,7 @@
 # ============================================================
 
 import asyncio
+import gc
 import logging
 import os
 import time
@@ -156,9 +157,8 @@ class MinecraftServer:
         # 在线玩家列表
         self.connections: list[Connection] = []
         self.next_entity_id = 1
+        self._world_flush: asyncio.Future | None = None
         self._pending_explosions: list = []
-        self._explosion_tasks: set = set()
-        self._explosion_lock = asyncio.Lock()
         self._pending_entity_spawns: list[int] = []
 
         # 服务器状态
@@ -504,6 +504,12 @@ class MinecraftServer:
             plugins_dir = self.config.get("plugins-directory", "plugins")
             init_plugin_system(self, plugins_dir)
 
+        # Decoded chunks are millions of small lists without reference cycles. The default thresholds make the
+        # garbage collector walk all of them several times a second, up to 150 ms each time.
+        gc.collect()
+        gc.freeze()
+        gc.set_threshold(20000, 10, 100)
+
         # 启动游戏循环 (20 TPS)
         self._tick_task = asyncio.create_task(self._game_loop())
 
@@ -741,7 +747,9 @@ class MinecraftServer:
 
         chunk_records = [chunk_record_map[(cx, cz)] for cx, cz in chunk_coords]
 
+        from world.block_index import ensure
         for cx, cz, motion_blocking, world_surface, chunk_data, was_loaded, chunk_blocks, chunk_biomes in chunk_records:
+            ensure(self, cx, cz, chunk_blocks)
             results.append((cx, cz, motion_blocking, world_surface, chunk_data, chunk_blocks))
             if was_loaded:
                 loaded += 1
@@ -1175,8 +1183,10 @@ class MinecraftServer:
             self.save_level_data()
 
         if self.autosave_enabled and tick_count % world_flush_interval == 0:
-            if self.world_storage.has_dirty_regions():
-                self.world_storage.flush()
+            # on a worker thread: compressing a region takes longer than a tick
+            running = self._world_flush
+            if self.world_storage.has_dirty_regions() and (running is None or running.done()):
+                self._world_flush = asyncio.get_running_loop().run_in_executor(None, self.world_storage.flush)
 
         # 清理无效连接
         self.connections = [c for c in self.connections if c.alive]
@@ -1456,36 +1466,28 @@ class MinecraftServer:
                 await conn.disconnect({"translate": "multiplayer.disconnect.idling"})
 
     def queue_explosion(self, x: float, y: float, z: float, power: float = 4.0, source=None):
-        """Explosions requested from synchronous code (TNT fuses, redstone) run on the next tick step."""
+        """Explosions requested from synchronous code (TNT fuses, redstone) run later in the same tick."""
         self._pending_explosions.append((x, y, z, power, source))
 
     async def _process_world_effects(self):
         """Broadcast freshly created entities (primed TNT) and run queued explosions."""
         from handlers.play.entities import broadcast_entity_spawn
-        while self._pending_entity_spawns:
-            entity = self.entity_manager.get_entity(self._pending_entity_spawns.pop(0))
-            if entity is not None and entity.alive:
-                await broadcast_entity_spawn(self, entity)
-        # explosions run as background tasks (computed on the explosion thread pool),
-        # so the game tick never waits for them; a lock keeps them in queue order
-        while self._pending_explosions:
-            x, y, z, power, source = self._pending_explosions.pop(0)
-            task = asyncio.create_task(self._run_explosion(x, y, z, power, source))
-            self._explosion_tasks.add(task)
-            task.add_done_callback(self._explosion_tasks.discard)
-
-    async def _run_explosion(self, x, y, z, power, source):
+        from world import block_index
         from world.explosion import explode
-        from handlers.play.entities import broadcast_entity_spawn
-        async with self._explosion_lock:
-            try:
-                await explode(self, x, y, z, power, source)
-            except Exception as e:
-                logger.warning(f"Explosion failed at ({x:.1f}, {y:.1f}, {z:.1f}): {e}", exc_info=True)
+        # in the tick the fuse ran out, like PrimedTnt.tick: a chain reaction must not wait in a queue
+        exploded = bool(self._pending_explosions)
+        while self._pending_entity_spawns or self._pending_explosions:
             while self._pending_entity_spawns:
                 entity = self.entity_manager.get_entity(self._pending_entity_spawns.pop(0))
                 if entity is not None and entity.alive:
                     await broadcast_entity_spawn(self, entity)
+            if self._pending_explosions:
+                x, y, z, power, source = self._pending_explosions.pop(0)
+                try:
+                    await explode(self, x, y, z, power, source)
+                except Exception as e:
+                    logger.warning(f"Explosion failed at ({x:.1f}, {y:.1f}, {z:.1f}): {e}", exc_info=True)
+        block_index.expire_flat_chunks(self, exploded)
 
     async def _tick_entity_interactions(self):
         """处理实体与玩家的基础交互：拾取、经验、近战伤害。"""

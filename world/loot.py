@@ -24,6 +24,9 @@ _SMELT = {
 }
 
 
+_RNG = random.Random()
+
+
 @dataclass
 class LootContext:
     tool: object | None = None             # ItemStack used to break / kill
@@ -33,7 +36,7 @@ class LootContext:
     killed_by_player: bool = False
     on_fire: bool = False                  # the killed entity was burning
     is_baby: bool = False
-    rng: random.Random = field(default_factory=random.Random)
+    rng: random.Random = field(default_factory=lambda: _RNG)
 
 
 def _ns(name: str) -> str:

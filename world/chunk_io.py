@@ -416,27 +416,22 @@ def _decode_section_blocks(section: dict, target: list[list[list[int]]], legacy:
         return
 
     palette_ids = [_palette_entry_to_state_id(entry, legacy) for entry in palette]
-    if len(palette_ids) == 1:
-        entries = [0] * 4096
-    else:
+    if len(palette_ids) > 1:
         data = block_states.get("data")
         raw_longs = data.values if hasattr(data, "values") else list(data or [])
         bits = max(4, math.ceil(math.log2(len(palette_ids))))
         entries = _unpack_palette_indices(list(raw_longs), bits, 4096)
 
-    if len(palette_ids) == 1:
-        states = [palette_ids[0]] * 4096
-    else:
-        # out-of-range indices (corrupt data) read as air
-        lookup = palette_ids + [0] * (max(entries) + 1 - len(palette_ids))
-        states = list(map(lookup.__getitem__, entries))
     y_start = section_index * 16
-    offset = 0
-    for local_y in range(16):
-        layer = target[y_start + local_y]
-        for z in range(16):
-            layer[z] = states[offset:offset + 16]
-            offset += 16
+    if len(palette_ids) == 1:
+        row = [palette_ids[0]] * 16
+        target[y_start:y_start + 16] = [[row[:] for _ in range(16)] for _ in range(16)]
+        return
+    # out-of-range indices (corrupt data) read as air
+    lookup = palette_ids + [0] * (max(entries) + 1 - len(palette_ids))
+    states = list(map(lookup.__getitem__, entries))
+    target[y_start:y_start + 16] = [[states[offset:offset + 16] for offset in range(start, start + 256, 16)]
+                                    for start in range(0, 4096, 256)]
 
 
 def _decode_section_biomes(section: dict, target: list[list[int]]):
@@ -482,23 +477,15 @@ def deserialize_chunk_with_biomes(data: bytes) -> tuple[list[list[list[int]]], l
     if not data:
         return None
 
-    blocks = deserialize_chunk(data)
-    if blocks is None:
-        return None
-
     if is_pymc_chunk_data(data):
-        return blocks, None
+        blocks = _decode_legacy_chunk(data)
+        return None if blocks is None else (blocks, None)
 
-    try:
-        root, _ = decode_nbt(data, with_type=True, with_name=True)
-    except Exception as exc:
-        logger.warning(f"解码 Chunk NBT biome 失败: {exc}")
-        return blocks, None
-
-    chunk = _root_chunk_compound(root)
-    sections = chunk.get("sections")
-    if not isinstance(sections, list):
-        return blocks, None
+    chunk = _decode_chunk_root(data)
+    if chunk is None:
+        return None
+    blocks = _decode_blocks(chunk)
+    sections = chunk["sections"]
 
     biome_sections = [[BIOME_NAME_TO_ID["minecraft:plains"]] * 64 for _ in range(NUM_SECTIONS)]
     for section in sections:
@@ -520,24 +507,34 @@ def deserialize_chunk(data: bytes) -> list[list[list[int]]] | None:
     if is_pymc_chunk_data(data):
         return _decode_legacy_chunk(data)
 
+    chunk = _decode_chunk_root(data)
+    return None if chunk is None else _decode_blocks(chunk)
+
+
+def _decode_chunk_root(data: bytes) -> dict | None:
+    """The chunk compound with its sections list, or None."""
     try:
         root, _ = decode_nbt(data, with_type=True, with_name=True)
     except Exception as exc:
         logger.warning(f"解码 Chunk NBT 失败: {exc}")
         return None
-
     chunk = _root_chunk_compound(root)
-    sections = chunk.get("sections")
-    if not isinstance(sections, list):
+    if not isinstance(chunk.get("sections"), list):
         logger.warning("Chunk NBT 缺少 sections 列表")
         return None
+    return chunk
 
-    blocks = [[[0 for _ in range(16)] for _ in range(16)]
-              for _ in range(WORLD_HEIGHT)]
 
+def _decode_blocks(chunk: dict) -> list[list[list[int]]]:
+    sections = chunk["sections"]
+    blocks: list = [None] * WORLD_HEIGHT
     legacy = _uses_legacy_state_order(chunk)
     for section in sections:
         _decode_section_blocks(section, blocks, legacy)
+    air = [0] * 16
+    for y, layer in enumerate(blocks):
+        if layer is None:
+            blocks[y] = [air[:] for _ in range(16)]
 
     return blocks
 

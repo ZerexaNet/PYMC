@@ -565,7 +565,7 @@ def loot_table_block(block_name: str) -> str:
 def get_block_drops(block_name: str, tool_item: ItemStack | None = None,
                     state_props: dict | None = None,
                     explosion_radius: float | None = None,
-                    check_tool: bool = True) -> list[ItemStack]:
+                    check_tool: bool = True, rng: random.Random | None = None) -> list[ItemStack]:
     """
     Get the items dropped when a block is broken: the vanilla block loot
     table (Fortune, Silk Touch, shears, chances, crop ages...), after the
@@ -584,6 +584,8 @@ def get_block_drops(block_name: str, tool_item: ItemStack | None = None,
             return []
         ctx = LootContext(tool=tool_item, block_state=dict(state_props or {}),
                           block_name=loot_block, explosion_radius=explosion_radius)
+        if rng is not None:
+            ctx.rng = rng
         merged: dict[str, int] = {}
         for item_id, count in loot_tables.roll(table, ctx):
             merged[item_id] = merged.get(item_id, 0) + count

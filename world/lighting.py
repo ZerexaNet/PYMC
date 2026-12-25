@@ -207,7 +207,8 @@ def _address(buffer: bytearray) -> int:
 
 def _compute_native(lib, blocks) -> tuple[bytearray, bytearray]:
     height = len(blocks)
-    flat = array("H", chain.from_iterable(chain.from_iterable(blocks)))
+    from .block_index import flatten
+    flat = flatten(blocks)
     sky = bytearray(height * LAYER)
     block_light = bytearray(height * LAYER)
     lib.vrs_light_compute(flat.buffer_info()[0], height, _address(sky), _address(block_light))
@@ -239,9 +240,8 @@ def compute_light(blocks) -> tuple[bytearray, bytearray]:
     ``blocks`` is the ``[y][z][x]`` state-id array. Returns flat
     ``(sky, block)`` arrays indexed ``y * 256 + z * 16 + x`` with levels 0-15.
     """
-    # Nested lists: the Python version is faster (flattening them costs more than the
-    # native call saves). Flat arrays go to the native engine: see compute_light_flat.
-    return _compute_python(blocks)
+    lib = _native_lib()
+    return _compute_python(blocks) if lib is None else _compute_native(lib, blocks)
 
 
 _FULL = b"\x0f" * SECTION_VOLUME
