@@ -753,14 +753,20 @@ async def _drop_player_inventory(conn: Connection, server):
     inventory = getattr(conn, "inventory_obj", None)
     if inventory is not None:
         import random
-        for index, stack in enumerate(list(inventory.slots)):
+        from world.block_behavior import _enchantment
+        inventory.slots[45] = None                  # the crafting result is not an item yet
+        for index, stack in enumerate(inventory.slots):     # Player.destroyVanishingCursedItems
+            if stack is not None and _enchantment(stack, "vanishing_curse") > 0:
+                inventory.slots[index] = None
+        for index, stack in enumerate([*inventory.slots, inventory.carried_item]):
             if stack is None or stack.is_empty:
                 continue
             item = server.entity_manager.create_item(
                 conn.x + random.uniform(-0.5, 0.5), conn.y + 0.5,
-                conn.z + random.uniform(-0.5, 0.5), stack.item_id, stack.count)
+                conn.z + random.uniform(-0.5, 0.5), stack.item_id, stack.count, stack)
             item.pickup_delay = 40
-            inventory.slots[index] = None
+            if index < len(inventory.slots):
+                inventory.slots[index] = None
         inventory.carried_item = None
         conn.inventory_state_id += 1
         from world.inventory import send_inventory_sync
