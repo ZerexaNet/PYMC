@@ -292,6 +292,16 @@ VRS_API int vrs_lightning_strike(int x, int y, int z) {
     });
 }
 
+// TargetBlock.onProjectileHit
+VRS_API int vrs_projectile_hit(int x, int y, int z, int power, int ticks) {
+    LOCK;
+    return guarded([&] {
+        Pos pos = P(x, y, z);
+        int st = G->raw(pos);
+        if (st >= 0) G->beh(st).projectile_hit(*G, st, pos, power, ticks);
+    });
+}
+
 // SculkShriekerBlockEntity.shriek: 1 when the shrieker was silent and shrieks now
 VRS_API int vrs_shriek(int x, int y, int z) {
     LOCK;

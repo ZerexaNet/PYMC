@@ -609,7 +609,7 @@ def set_container_contents(stack, items) -> None:
         stack.nbt["container"] = out
     else:
         stack.nbt.pop("container", None)
-POTION_ITEM_IDS = {"minecraft:potion", "minecraft:splash_potion", "minecraft:lingering_potion"}
+POTION_ITEM_IDS = {"minecraft:potion", "minecraft:splash_potion", "minecraft:lingering_potion", "minecraft:tipped_arrow"}
 
 
 def _potion_payload(name: str) -> bytes | None:

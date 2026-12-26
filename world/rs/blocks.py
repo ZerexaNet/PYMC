@@ -774,8 +774,19 @@ class Button(FaceAttached):
         self.ticks = ticks
 
     def use(self, level, state, pos, player) -> bool:
-        if prop(state, "powered") == "true":
-            return True
+        if prop(state, "powered") != "true":
+            self.press(level, state, pos)
+        return True
+
+    def _arrow_in(self, level, pos) -> bool:
+        from ..arrows import in_button
+        return "stone" not in self.name and in_button(level.server, pos)
+
+    def entity_inside(self, level, state, pos):
+        if prop(state, "powered") != "true" and self._arrow_in(level, pos):
+            self.press(level, state, pos)
+
+    def press(self, level, state, pos):
         state = with_props(state, powered="true")
         level.set_block(pos, state, UPDATE_ALL)
         self.update_neighbours(level, state, pos)
@@ -783,10 +794,11 @@ class Button(FaceAttached):
         level.effects.append(("sound", {"pos": pos, "sound": "minecraft:block.stone_button.click_on"
                                         if "stone" in self.name else "minecraft:block.wooden_button.click_on"}))
         level.game_event(pos, "block_activate")
-        return True
 
     def tick(self, level, state, pos):
-        if prop(state, "powered") == "true":
+        if prop(state, "powered") == "true" and self._arrow_in(level, pos):
+            level.schedule_tick(pos, self.name, self.ticks)
+        elif prop(state, "powered") == "true":
             state = with_props(state, powered="false")
             level.set_block(pos, state, UPDATE_ALL)
             self.update_neighbours(level, state, pos)
@@ -1075,6 +1087,11 @@ class DaylightDetector(Block):
 
 class Target(Block):
     name = "minecraft:target"
+
+    def projectile_hit(self, level, state, pos, power: int, ticks: int):
+        if not level.has_scheduled_tick(pos, self.name):
+            level.set_block(pos, with_props(state, power=str(power)), UPDATE_ALL)
+            level.schedule_tick(pos, self.name, ticks)
 
     def get_signal(self, level, state, pos, direction) -> int:
         return int(prop(state, "power", 0))

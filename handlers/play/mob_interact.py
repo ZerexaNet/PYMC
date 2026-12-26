@@ -170,7 +170,7 @@ async def use_spawn_egg(conn, server, hand: int, pos, face: int, state: int) -> 
     x, y, z = pos if _is_passable(state) else _beside(pos, face)
     mob = server.entity_manager.create_mob(x + 0.5, float(y), z + 0.5, kind)
     mob.yaw = _rng.random() * 360.0 - 180.0
-    finalize_spawn(mob, _rng)
+    finalize_spawn(mob, _rng, server=server)
     await broadcast_entity_spawn(server, mob)
     await _consume(conn, server, hand)
     post(server, "entity_place", tuple(v + 0.5 for v in pos), conn)

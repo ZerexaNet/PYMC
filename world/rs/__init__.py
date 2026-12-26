@@ -242,8 +242,16 @@ class RedstoneEngine:
             with self._step(pos, entity):
                 inside(level, state, pos)
 
-    def on_projectile_hit(self, x: int, y: int, z: int):
-        pass
+    def on_projectile_hit(self, x: int, y: int, z: int, power: int, ticks: int):
+        """TargetBlock.onProjectileHit with the strength of the hit"""
+        level = self.level
+        pos = (int(x), int(y), int(z))
+        level._chunks.clear()
+        state = level.raw(pos)
+        hit = getattr(registry().get(name_of(state)), "projectile_hit", None) if state is not None else None
+        if hit is not None:
+            with self._step(pos):
+                hit(level, state, pos, int(power), int(ticks))
 
     def scan_chunk(self, chunk_x: int, chunk_z: int, chunk_blocks):
         """Block states carry all redstone state; nothing to scan."""
@@ -287,13 +295,21 @@ class RedstoneEngine:
             if stack.count <= 0:
                 container.items[index] = None
             dx, dy, dz = VEC.get(payload.get("facing") or "north", (0, 0, -1))
+            launched = False
             manager = getattr(self.server, "entity_manager", None)
             if manager is not None:
-                entity = manager.create_item(x + 0.5 + dx * 0.7, y + 0.5 + dy * 0.7 - 0.15, z + 0.5 + dz * 0.7,
-                                             item_name=item_name, count=1, stack=dispensed)
-                entity.vx, entity.vy, entity.vz = dx * 0.2, 0.1 + dy * 0.2, dz * 0.2
+                from ..arrows import dispense, is_arrow
+                if is_arrow(item_name) and payload.get("block") == "minecraft:dispenser":
+                    entity, launched = dispense(self.server, (x, y, z), (dx, dy, dz), dispensed), True
+                else:
+                    entity = manager.create_item(x + 0.5 + dx * 0.7, y + 0.5 + dy * 0.7 - 0.15, z + 0.5 + dz * 0.7,
+                                                 item_name=item_name, count=1, stack=dispensed)
+                    entity.vx, entity.vy, entity.vz = dx * 0.2, 0.1 + dy * 0.2, dz * 0.2
                 self.pending_effects.append(("entity_spawn", {"entity_id": entity.entity_id}))
-            self.pending_effects.append(("sound", {"pos": (x, y, z), "sound": "minecraft:block.dispenser.dispense"}))
+            sound = {"pos": (x, y, z), "sound": "minecraft:block.dispenser.dispense"}
+            if launched:
+                sound |= {"sound": "minecraft:block.dispenser.launch", "pitch": 1.2}
+            self.pending_effects.append(("sound", sound))
             self.level.update_neighbour_for_output_signal((x, y, z), payload.get("block", ""))
             return
         self.pending_effects.append(("sound", {"pos": (x, y, z), "sound": "minecraft:block.dispenser.fail"}))

@@ -1,9 +1,9 @@
 """
-Eating and drinking: an item that is used over time (LivingEntity.startUsingItem ... completeUsingItem,
+Eating, drinking and drawing a bow: an item that is used over time (LivingEntity.startUsingItem ... completeUsingItem,
 vanilla 1.21.1).
 
-``begin`` answers Use Item, ``tick`` runs every game tick, ``stop`` ends the use early (the button was
-released, another hotbar slot, death). ``conn.using`` holds the current use; ``conn.item_cooldowns``
+``begin`` answers Use Item, ``tick`` runs every game tick, ``release`` is the button let go (a bow shoots),
+``stop`` ends the use early (another hotbar slot, death). ``conn.using`` holds the current use; ``conn.item_cooldowns``
 maps an item to the ticks it cannot be used for. The hunger rules are in world/food.py.
 """
 
@@ -14,9 +14,10 @@ import random
 
 OFF_HAND_SLOT = 40
 FLAG_USING, FLAG_OFF_HAND = 0x01, 0x02      # LivingEntity.DATA_LIVING_ENTITY_FLAGS
-LIVING_FLAGS_INDEX, ABSORPTION_INDEX = 8, 15
+LIVING_FLAGS_INDEX, ARROW_COUNT_INDEX, ABSORPTION_INDEX = 8, 12, 15
 SOUND_NEUTRAL, SOUND_PLAYERS = 6, 7
 CHORUS_COOLDOWN = 20
+BOW, BOW_TICKS = "minecraft:bow", 72000
 # items with their own use time (PotionItem, MilkBucketItem, HoneyBottleItem, OminousBottleItem)
 DRINKS = {"minecraft:potion": 32, "minecraft:milk_bucket": 32, "minecraft:honey_bottle": 40,
           "minecraft:ominous_bottle": 32}
@@ -33,23 +34,29 @@ class Using:
 
 
 def use_ticks(item) -> int:
-    """Item.getUseDuration of what can be eaten or drunk, 0 for everything else."""
+    """Item.getUseDuration of what can be eaten or drunk and of the bow, 0 for everything else."""
     from world.food import eat_ticks, food_of
     if item.item_id in DRINKS:
         return DRINKS[item.item_id]
+    if item.item_id == BOW:
+        return BOW_TICKS
     food = food_of(item.item_id)
     return 0 if food is None else eat_ticks(food)
 
 
 async def begin(conn, server, hand: int, slot: int, item) -> bool:
-    """Item.use for food and drinks. False when the item is something else or cannot be eaten now."""
+    """Item.use for food, drinks and the bow. False when the item is something else or cannot be used now."""
     from world.food import can_eat, food_of
     total = use_ticks(item)
     if total <= 0 or conn.gamemode == "spectator" or getattr(conn, "_dead", False):
         return False
     if getattr(conn, "item_cooldowns", {}).get(item.item_id, 0) > 0:
         return False
-    if item.item_id not in DRINKS and not can_eat(conn, food_of(item.item_id).get("can_always_eat", False)):
+    if item.item_id == BOW:
+        from world.arrows import find_ammo
+        if find_ammo(conn) is None:
+            return False
+    elif item.item_id not in DRINKS and not can_eat(conn, food_of(item.item_id).get("can_always_eat", False)):
         return False
     if getattr(conn, "using", None) is not None:
         return True
@@ -65,8 +72,31 @@ def stop(conn) -> None:
         conn.using_ended = True
 
 
+async def release(conn, server) -> None:
+    """LivingEntity.releaseUsingItem: the button was let go; a drawn bow shoots."""
+    using = getattr(conn, "using", None)
+    stop(conn)
+    if using is not None and using.item.item_id == BOW and not getattr(conn, "_dead", False):
+        held = conn.inventory_obj.get_slot(using.slot)
+        if held is not None and held.item_id == BOW:
+            from world.arrows import shoot_bow
+            using.item = held
+            await shoot_bow(conn, server, using)
+
+
+def _track_motion(conn) -> None:
+    """ServerPlayer.getKnownMovement: how far the player moved in the last tick; not a teleport"""
+    last, now = getattr(conn, "_motion_from", None), (conn.x, conn.y, conn.z)
+    conn._motion_from = now
+    motion = (0.0, 0.0, 0.0) if last is None else tuple(b - a for a, b in zip(last, now))
+    conn.last_motion = motion if max(map(abs, motion)) < 4.0 else (0.0, 0.0, 0.0)
+
+
 async def tick(conn, server) -> None:
     """LivingEntity.updatingUsingItem and ItemCooldowns.tick"""
+    _track_motion(conn)
+    if getattr(conn, "arrow_count", 0) > 0 or getattr(conn, "sent_arrow_count", 0) > 0:
+        await _tick_arrow_count(conn, server)
     cooldowns = getattr(conn, "item_cooldowns", None)
     if cooldowns:
         for item_id in [name for name, left in cooldowns.items() if left <= 1]:
@@ -81,7 +111,7 @@ async def tick(conn, server) -> None:
             stop(conn)
         else:
             using.item = held
-            if using.total - using.left > int(using.total * 0.21875) and using.left % 4 == 0:
+            if using.item.item_id != BOW and using.total - using.left > int(using.total * 0.21875) and using.left % 4 == 0:
                 await _use_sound(conn, server, using.item)
             using.left -= 1
             if using.left <= 0:
@@ -305,14 +335,32 @@ def living_flags(conn) -> int:
 async def _send_flags(conn, server) -> None:
     """Everyone sees the eating animation; the player's own client gets the same data."""
     from protocol.data_types import write_ubyte, write_varint
+    await _send_data(conn, server, write_ubyte(LIVING_FLAGS_INDEX) + write_varint(0) + write_ubyte(living_flags(conn)))
+
+
+async def _send_data(conn, server, entry: bytes) -> None:
+    from protocol.data_types import write_ubyte, write_varint
     from protocol.packet_map import get_clientbound_packet
-    payload = (write_varint(conn.entity_id) + write_ubyte(LIVING_FLAGS_INDEX) + write_varint(0)
-               + write_ubyte(living_flags(conn)) + write_ubyte(0xFF))
+    payload = write_varint(conn.entity_id) + entry + write_ubyte(0xFF)
     for player in server.get_online_players():
         if player.protocol_version != 767:
             continue
         if player is conn or conn.entity_id in player.tracked_players:
             await player.send_packet(get_clientbound_packet(767, "entity_metadata"), payload)
+
+
+async def _tick_arrow_count(conn, server) -> None:
+    """The arrows that stick in the player (LivingEntity.DATA_ARROW_COUNT_ID)"""
+    from protocol.data_types import write_ubyte, write_varint
+    from world.monsters import tick_arrows
+    if getattr(conn, "_dead", False):
+        conn.arrow_count = 0
+    if conn.arrow_count > 0:
+        conn.arrow_time = getattr(conn, "arrow_time", 0)
+        tick_arrows(conn)
+    if conn.arrow_count != getattr(conn, "sent_arrow_count", 0):
+        conn.sent_arrow_count = conn.arrow_count
+        await _send_data(conn, server, write_ubyte(ARROW_COUNT_INDEX) + write_varint(1) + write_varint(conn.arrow_count))
 
 
 async def send_absorption(conn) -> None:
