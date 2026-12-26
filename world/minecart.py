@@ -410,7 +410,8 @@ def break_minecart(server, entity, drop: bool = True):
     if entity.container is not None:
         for stack in entity.container.items:
             if stack is not None and not stack.is_empty:
-                spawned.append(manager.create_item(entity.x, entity.y + 0.3, entity.z, stack.item_id, stack.count))
+                spawned.append(manager.create_item(entity.x, entity.y + 0.3, entity.z, stack.item_id, stack.count,
+                                                   stack))
         entity.container.items = [None] * len(entity.container.items)
     return spawned
 

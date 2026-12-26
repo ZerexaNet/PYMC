@@ -1356,7 +1356,8 @@ class MinecraftServer:
             name, props = STATE_ID_TO_BLOCK.get(payload["state"], ("minecraft:air", {}))
             x, y, z = payload["pos"]
             for stack in get_block_drops(name, None, props, check_tool=False):
-                item = self.entity_manager.create_item(x + 0.5, y + 0.25, z + 0.5, stack.item_id, stack.count)
+                item = self.entity_manager.create_item(x + 0.5, y + 0.25, z + 0.5, stack.item_id, stack.count,
+                                                       stack)
                 item.pickup_delay = 10
                 await broadcast_entity_spawn(self, item)
         elif kind == "level_event":

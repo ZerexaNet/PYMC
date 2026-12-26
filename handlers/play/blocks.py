@@ -526,12 +526,18 @@ def _drop_held_item(conn: Connection, server, whole_stack: bool = True):
     import math
     from handlers.play.entities import broadcast_entity_spawn
 
-    count = held.count if whole_stack else 1
+    # Taken out of the slot at once: a second Q before the task runs must not drop the same item again.
+    slot = conn.selected_hotbar_slot
+    dropped = held.copy()
+    dropped.count = held.count if whole_stack else 1
+    held.count -= dropped.count
+    if held.count <= 0:
+        inv.set_slot(slot, None)
 
     async def _do_drop():
         entity = server.entity_manager.create_item(
             conn.x, conn.y + 1.3, conn.z,
-            item_name=held.item_id, count=count
+            item_name=dropped.item_id, count=dropped.count, stack=dropped
         )
         # 朝视线方向抛出
         yaw = math.radians(conn.yaw)
@@ -543,12 +549,9 @@ def _drop_held_item(conn: Connection, server, whole_stack: bool = True):
         entity.pickup_delay = 40  # 原版: 丢出的物品 2 秒内不能拾取
         await broadcast_entity_spawn(server, entity)
 
-        held.count -= count
-        if held.count <= 0:
-            inv.set_slot(conn.selected_hotbar_slot, None)
         conn.inventory_state_id = getattr(conn, 'inventory_state_id', 0) + 1
         from world.inventory import send_slot_update
-        await send_slot_update(conn, conn.selected_hotbar_slot)
+        await send_slot_update(conn, slot)
         from handlers.play.players import broadcast_player_equipment
         await broadcast_player_equipment(server, conn)
 
