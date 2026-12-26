@@ -5,7 +5,7 @@
 #   * hostile mobs (zombie, skeleton, creeper, spider) spawn where the light a
 #     mob sees is 7 or less: max(block light, sky light - sky darkness), where
 #     the sky darkness is 11 at night and 0 by day; they never spawn in peaceful;
-#   * passive mobs (pig, cow, sheep) spawn on grass in light 9 or more;
+#   * passive mobs (pig, cow, sheep, chicken) spawn on grass in light 9 or more;
 #   * no spawn within 24 blocks of a player, no spawn in water or lava;
 #   * caps: 70 hostile and 10 passive mobs per online player;
 #   * despawn: a hostile mob with no player within 128 blocks is removed, further than
@@ -23,10 +23,11 @@ from __future__ import annotations
 import math
 import random
 
+from .animals import finalize_spawn
 from .blocks import AIR, GRASS_BLOCK, LAVA, WATER
 
 HOSTILE = ("zombie", "skeleton", "creeper", "spider")
-PASSIVE = ("pig", "cow", "sheep")
+PASSIVE = ("pig", "cow", "sheep", "chicken")
 
 SPAWN_INTERVAL = 10         # ticks between spawn cycles
 DESPAWN_INTERVAL = 200      # ticks between despawn checks
@@ -186,7 +187,7 @@ def run_spawning(server, tick_count: int) -> int:
                 if not can_spawn(category, mob_type, feet, head, ground, level,
                                  sky_light, block_light, _passable):
                     continue
-                manager.create_mob(x + 0.5, y, z + 0.5, mob_type=mob_type)
+                finalize_spawn(manager.create_mob(x + 0.5, y, z + 0.5, mob_type=mob_type), rng)
                 counts[category] += 1
                 spawned += 1
     return spawned

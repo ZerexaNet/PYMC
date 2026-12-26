@@ -122,17 +122,29 @@ def _knockback(attacker: Connection, strength: float = 0.4) -> tuple[float, floa
     return (-math.sin(yaw) * strength, 0.36, math.cos(yaw) * strength)
 
 
+def parse_hand(payload: bytes) -> int:
+    """The hand in an Interact packet of type 0."""
+    _, offset = read_varint(payload, 0)
+    _, offset = read_varint(payload, offset)
+    return read_varint(payload, offset)[0]
+
+
 async def _handle_interact(conn: Connection, payload: bytes, server):
-    """处理 Interact 包中的攻击动作 (攻击生物 / PvP)。"""
+    """处理 Interact 包: 右键生物 (喂食、剪毛等)、攻击生物 / PvP。"""
     parsed = parse_interact(payload)
     if parsed is None:
         return
     entity_id, action_type = parsed
     if conn.gamemode == "spectator":
         return
-    minecart = server.entity_manager.get_entity(entity_id)
-    if minecart is not None and minecart.kind == "minecart":
-        await _interact_minecart(conn, server, minecart, action_type)
+    clicked = server.entity_manager.get_entity(entity_id)
+    if clicked is not None and clicked.kind == "minecart":
+        await _interact_minecart(conn, server, clicked, action_type)
+        return
+    if clicked is not None and clicked.kind == "mob" and action_type == INTERACT_TYPE_INTERACT:
+        if clicked.distance_squared_to(conn.x, conn.y, conn.z) <= ATTACK_RANGE_SQUARED:
+            from handlers.play.mob_interact import interact
+            await interact(conn, server, clicked, parse_hand(payload))
         return
     if action_type != INTERACT_TYPE_ATTACK:
         return
@@ -260,6 +272,7 @@ def damage_mob(server, entity, amount: float, source=None) -> bool:
         entity.absorption -= absorbed
     entity.health = max(0.0, entity.health - (float(amount) - absorbed))
     entity.metadata["health"] = entity.health
+    entity.in_love = 0                              # Animal.actuallyHurt
     from world.vibrations import post
     post(server, "entity_damage", (entity.x, entity.y, entity.z), entity)
     if entity.health > 0:
@@ -275,7 +288,9 @@ def damage_mob(server, entity, amount: float, source=None) -> bool:
     if killer is not None:
         from world.advancement_triggers import fire
         fire(killer, "player_killed_entity", server, entity=entity)
-    if loot_tables.has(table):
+    if getattr(entity, "age", 0) < 0:
+        drops = []                      # LivingEntity.shouldDropLoot
+    elif loot_tables.has(table):
         tool = None
         if killer is not None:
             held = killer.inventory_obj.get_held_item_from_slot(killer.selected_hotbar_slot)
@@ -296,7 +311,7 @@ def damage_mob(server, entity, amount: float, source=None) -> bool:
         item.pickup_delay = 10  # 0.5s 拾取延迟, 避免死亡瞬间被吸走
 
     # 经验球
-    xp_range = profile.get("xp", (0, 0))
+    xp_range = profile.get("xp", (0, 0)) if getattr(entity, "age", 0) >= 0 else None
     xp = _rng.randint(xp_range[0], xp_range[1]) if xp_range else 0
     if xp > 0:
         server.entity_manager.create_experience_orb(

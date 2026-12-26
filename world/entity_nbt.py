@@ -2,7 +2,7 @@
 
 Entity.saveWithoutId and load, LivingEntity, Mob and the subclasses add their own fields. PyMC acts on the fields
 handled in ``save_mob`` and ``load_mob``; the ones in ``_KEPT`` are remembered and saved again, but do nothing yet
-(armor, baby mobs, ...). Like in vanilla, unknown fields are dropped.
+(armor, baby zombies, ...). Like in vanilla, unknown fields are dropped.
 """
 
 from __future__ import annotations
@@ -26,11 +26,11 @@ _KEPT_ALL = {
     "ArmorDropChances": [NbtFloat(0.085)] * 4, "HandItems": [{}, {}], "HandDropChances": [NbtFloat(0.085)] * 2,
     "body_armor_item": None, "body_armor_drop_chance": None, "leash": None, "LeftHanded": NbtByte(0),
     "DeathLootTable": None, "DeathLootTableSeed": None}
-_ANIMAL = {"Age": 0, "ForcedAge": 0, "InLove": 0, "LoveCause": None}
 _KEPT = {
-    "pig": _ANIMAL | {"Saddle": NbtByte(0)},
-    "cow": _ANIMAL,
-    "sheep": _ANIMAL,
+    "pig": {"Saddle": NbtByte(0)},
+    "cow": {},
+    "sheep": {},
+    "chicken": {"IsChickenJockey": NbtByte(0)},
     "zombie": {"IsBaby": NbtByte(0), "CanBreakDoors": NbtByte(0), "InWaterTime": -1, "DrownedConversionTime": -1},
     "skeleton": {"StrayConversionTime": -1},
     "creeper": {"powered": None, "Fuse": NbtShort(30), "ExplosionRadius": NbtByte(3), "ignited": NbtByte(0)},
@@ -141,6 +141,12 @@ def save_mob(mob, tag: dict) -> dict:
     tag["PersistenceRequired"] = _flag(mob.persistent)
     if not mob.ai_enabled:
         tag["NoAI"] = _flag(True)
+    if mob.animal is not None:
+        tag.update(Age=mob.age, ForcedAge=mob.forced_age, InLove=mob.in_love)
+        if mob.love_cause is not None:
+            tag["LoveCause"] = uuid_to_nbt(mob.love_cause)
+    if mob.mob_type == "chicken":
+        tag["EggLayTime"] = mob.egg_time
     if mob.mob_type == "sheep":
         tag["Sheared"] = _flag(mob.sheared)
         tag["Color"] = NbtByte(_DYES.index(mob.color))
@@ -197,6 +203,13 @@ def load_mob(mob, tag: dict) -> None:
     mob.death_time = int(number(tag.get("DeathTime")))
     mob.persistent = bool(number(tag.get("PersistenceRequired")))
     mob.ai_enabled = not number(tag.get("NoAI"))
+    if mob.animal is not None:
+        from .animals import set_age
+        set_age(mob, _as_type(tag.get("Age"), 0))
+        mob.forced_age, mob.in_love = _as_type(tag.get("ForcedAge"), 0), _as_type(tag.get("InLove"), 0)
+        mob.love_cause = uuid_from_nbt(tag.get("LoveCause"))
+    if mob.mob_type == "chicken" and is_number(tag.get("EggLayTime")):
+        mob.egg_time = _as_type(tag["EggLayTime"], 0)
     if mob.mob_type == "sheep":
         mob.sheared = bool(number(tag.get("Sheared")))
         color = int(number(tag.get("Color")))

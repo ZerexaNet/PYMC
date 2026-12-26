@@ -4,6 +4,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
+from . import animals
 from .blocks import AIR, WATER, LAVA, FIRE, SOUL_FIRE, POWDER_SNOW, POWDER_SNOW_CAULDRON
 
 
@@ -38,6 +39,16 @@ MOB_PROFILES = {
         "look_range": 8.0,
         "height": 1.3,
         "drops": [("minecraft:mutton", 1, 2), ("minecraft:white_wool", 1, 1)],
+        "xp": (1, 3),
+    },
+    "chicken": {
+        "category": "passive",
+        "health": 4.0,
+        "speed": 0.055,
+        "wander_interval": 120,
+        "look_range": 8.0,
+        "height": 0.7,
+        "drops": [("minecraft:feather", 0, 2), ("minecraft:chicken", 1, 1)],
         "xp": (1, 3),
     },
     "zombie": {
@@ -248,6 +259,13 @@ class MobEntity(Entity):
         self.death_time = 0
         self.invulnerable = self.silent = self.no_gravity = self.glowing = self.custom_name_visible = False
         self.sheared, self.color = False, "white"
+        self.animal = animals.SPECIES.get(mob_type)             # None for other mobs
+        self.age = self.forced_age = self.in_love = 0
+        self.love_cause: uuid.UUID | None = None
+        self.partner = self.parent = None           # what BreedGoal and FollowParentGoal walk to
+        self.love_time = self.calm_down = self.eat_ticks = 0
+        self.tempted = False
+        self.egg_time = random.randrange(6000) + 6000
         self.undead = mob_type in ("zombie", "skeleton")
         self._rng = random.Random((entity_id << 16) ^ int(x * 31) ^ int(z * 131))
         self.metadata = {
@@ -272,6 +290,11 @@ class MobEntity(Entity):
         if self.health > self.max_health:
             self.set_health(self.max_health)
         self.absorption = min(self.absorption, values.value("generic.max_absorption"))
+        self.refresh_profile()
+
+    def refresh_profile(self) -> None:
+        """The values the AI and the physics use: from the attributes and the age."""
+        values = self.attributes
         base = MOB_PROFILES.get(self.mob_type, MOB_PROFILES["pig"])
         self.profile = dict(base)
         if "speed" in base:                         # PyMC's own unit: scaled by the attribute
@@ -280,12 +303,18 @@ class MobEntity(Entity):
         for key, name in (("follow_range", "generic.follow_range"), ("attack_damage", "generic.attack_damage")):
             if key in base and name in values.instances:
                 self.profile[key] = values.value(name)
+        if self.age < 0 and "height" in base:       # LivingEntity.getAgeScale
+            self.profile["height"] = base["height"] * 0.5
 
     def tick(self, server, native_ai=None):
         if not self.tick_begin(server):
             return
-        used_native_ai = native_ai.tick_mob(self, server) if native_ai is not None else False
-        self.tick_finish(server, used_native_ai)
+        decided = self.tick_goals(server) or (native_ai is not None and native_ai.tick_mob(self, server))
+        self.tick_finish(server, decided)
+
+    def tick_goals(self, server) -> bool:
+        """Breeding, tempting, ...: True when one of them moved the mob and no other AI may run."""
+        return self.animal is not None and animals.goals(self, server)
 
     def tick_begin(self, server) -> bool:
         """Everything before the AI decision. Returns False when this tick ends here."""
@@ -299,15 +328,17 @@ class MobEntity(Entity):
             if self.death_time >= 20:
                 self.alive = False
             return False
+        if self.animal is not None:
+            animals.tick(self, server)
         if not self.ai_enabled:
             return False
         if self.attack_cooldown > 0:
             self.attack_cooldown -= 1
         return True
 
-    def tick_finish(self, server, used_native_ai: bool):
-        """The AI (unless the native one already decided) and the physics of this tick."""
-        if not used_native_ai:
+    def tick_finish(self, server, decided: bool):
+        """The AI (unless a goal or the native AI already decided) and the physics of this tick."""
+        if not decided:
             if self.profile.get("category") == "hostile":
                 self._tick_hostile_ai(server)
             else:
@@ -606,6 +637,7 @@ class EntityManager:
         self.tick_stamp = 0                                 # increases every tick (per-tick caches)
         self.spawned_at: dict[int, float] = {}
         self.removed_ids: list[int] = []
+        self.mob_events: list[tuple] = []                   # world/animals.py run_events
         self.native_ai = None
         try:
             from .ai_native import NativeMobAiEngine
@@ -683,12 +715,15 @@ class EntityManager:
         to_remove: list[int] = []
         mobs_for_native: list = []
         finishing: list = []
-        for entity in self.entities.values():
+        for entity in tuple(self.entities.values()):        # eggs, newborns: they tick from the next tick on
             if not entity.alive:
                 to_remove.append(entity.entity_id)
                 continue
             if isinstance(entity, MobEntity) and self.native_ai is not None:
                 if entity.tick_begin(self.server):
+                    if entity.tick_goals(self.server):
+                        entity.tick_finish(self.server, True)
+                        continue
                     mobs_for_native.append(entity)
                     finishing.append(entity)
                 if not entity.alive:

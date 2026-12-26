@@ -1206,6 +1206,8 @@ class MinecraftServer:
         from world.entity_storage import UPDATE_INTERVAL
         await sync_minecarts(self)
         await self._process_world_effects()
+        from world.animals import run_events
+        await run_events(self)
         if self.entity_storage is not None and tick_count % UPDATE_INTERVAL == 0:
             self.entity_storage.update()
         if self.gamerules.get("doMobSpawning", True):

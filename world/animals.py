@@ -1,0 +1,373 @@
+"""Animals: age, love, breeding and the goals that come with them (vanilla 1.21.1).
+
+AgeableMob, Animal, BreedGoal, TemptGoal, FollowParentGoal, EatBlockGoal and Chicken.aiStep. ``tick`` runs for every
+living animal, ``goals`` decides the movement when one of these goals is active; otherwise the usual AI (native or
+Python) runs. Mobs walk straight to their target: PyMC has no path finding.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+import uuid
+from dataclasses import dataclass
+from functools import lru_cache
+
+BABY_AGE = -24000               # AgeableMob.BABY_START_AGE
+BREED_COOLDOWN = 6000
+LOVE_TICKS = 600
+EVENT_LOVE, EVENT_EAT_GRASS = 18, 10
+SOUND_NEUTRAL = 6
+_rng = random.Random()
+
+
+@dataclass(frozen=True)
+class Species:
+    food: str                   # item tag
+    tempt_speed: float          # factors on the walking speed
+    follow_speed: float
+    also_tempts: frozenset = frozenset()
+
+
+SPECIES = {
+    "pig": Species("pig_food", 1.2, 1.1, frozenset({"minecraft:carrot_on_a_stick"})),
+    "cow": Species("cow_food", 1.25, 1.25),
+    "sheep": Species("sheep_food", 1.1, 1.1),
+    "chicken": Species("chicken_food", 1.0, 1.1),
+}
+
+
+@lru_cache(maxsize=None)
+def item_tag(tag: str) -> frozenset[str]:
+    from protocol.gamedata import item_names, load_data
+    names = item_names()
+    return frozenset(names[i] for i in load_data("tags_767.json")["minecraft:item"]["minecraft:" + tag])
+
+
+def is_food(mob, item_id: str) -> bool:
+    return mob.animal is not None and item_id in item_tag(mob.animal.food)
+
+
+# ---------------------------------------------------------------- age and love
+
+def set_age(mob, age: int) -> None:
+    was_baby = mob.age < 0
+    mob.age = int(age)
+    if was_baby != (mob.age < 0):
+        mob.refresh_profile()
+
+
+def age_up(mob, seconds: int, forced: bool = False) -> None:
+    """AgeableMob.ageUp. With ``forced`` (food) the time skipped becomes the breeding cooldown of the grown animal."""
+    old = mob.age
+    new = min(0, old + seconds * 20)
+    set_age(mob, new)
+    if forced:
+        mob.forced_age += new - old
+    if mob.age == 0:
+        set_age(mob, mob.forced_age)
+
+
+def feeding_seconds(age: int) -> int:
+    """AgeableMob.getSpeedUpSecondsWhenFeeding: a tenth of the time that is left."""
+    return int(-age // 20 * 0.1)
+
+
+def fall_in_love(mob, player, server) -> None:
+    mob.in_love = LOVE_TICKS
+    mob.partner, mob.love_time = None, 0
+    try:
+        mob.love_cause = uuid.UUID(str(player.uuid))
+    except (ValueError, AttributeError):
+        mob.love_cause = None
+    _queue(server, ("status", mob, EVENT_LOVE))
+
+
+def finalize_spawn(mob, rng=_rng) -> None:
+    """Sheep.finalizeSpawn: the colour of a sheep that did not come from breeding or from saved data."""
+    if mob.mob_type == "sheep":
+        roll = rng.randrange(100)
+        mob.color = ("black" if roll < 5 else "gray" if roll < 10 else "light_gray" if roll < 15
+                     else "brown" if roll < 18 else "pink" if rng.randrange(500) == 0 else "white")
+
+
+def tick(mob, server) -> None:
+    """The parts of aiStep that run even with NoAI."""
+    if mob.age < 0:
+        set_age(mob, mob.age + 1)
+    elif mob.age > 0:
+        mob.age -= 1
+    if mob.in_love > 0:
+        mob.in_love = 0 if mob.age != 0 else mob.in_love - 1
+    if mob.mob_type == "chicken":
+        if not mob.on_ground and mob.vy < 0:
+            mob.vy *= 0.6
+        if mob.age >= 0 and not _is_jockey(mob):
+            mob.egg_time -= 1
+            if mob.egg_time <= 0:
+                mob.egg_time = _rng.randrange(6000) + 6000
+                pitch = (_rng.random() - _rng.random()) * 0.2 + 1.0
+                _queue(server, ("sound", mob, "entity.chicken.egg", 1.0, pitch))
+                _drop(server, mob, "minecraft:egg")
+                from .vibrations import post
+                post(server, "entity_place", (mob.x, mob.y, mob.z), mob)
+
+
+def _is_jockey(mob) -> bool:
+    from .snbt import number
+    return bool(number(mob.kept_nbt.get("IsChickenJockey")))
+
+
+def _drop(server, mob, item_id: str):
+    item = server.entity_manager.create_item(mob.x, mob.y, mob.z, item_id, 1)
+    item.pickup_delay = 10
+    _announce(server, item)
+    return item
+
+
+def _announce(server, entity) -> None:
+    """The clients get the new entity in this tick (network/server.py)."""
+    pending = getattr(server, "_pending_entity_spawns", None)
+    if pending is not None:
+        pending.append(entity.entity_id)
+
+
+# ---------------------------------------------------------------- goals
+
+def goals(mob, server) -> bool:
+    """The goals above the random stroll, by priority. True: one of them moved the mob in this tick."""
+    active = ((mob.in_love > 0 and _breed(mob, server)) or _tempt(mob, server)
+              or (mob.age < 0 and _follow_parent(mob, server))
+              or (mob.mob_type == "sheep" and _eat_grass(mob, server)))
+    if active:
+        mob.target_x = mob.target_y = mob.target_z = None           # the stroll starts anew afterwards
+        mob.look_time = 0
+    return active
+
+
+def _walk_to(mob, target, factor: float, stop_squared: float) -> None:
+    dx, dz = target.x - mob.x, target.z - mob.z
+    if mob.distance_squared_to(target.x, target.y, target.z) < stop_squared:
+        mob.vx = mob.vz = 0.0
+        mob._look_at(target.x, target.y, target.z)
+        return
+    distance = math.hypot(dx, dz)
+    if distance < 1.0e-4:
+        mob.vx = mob.vz = 0.0
+        return
+    speed = float(mob.profile.get("speed", 0.05)) * factor
+    mob.vx, mob.vz = dx / distance * speed, dz / distance * speed
+    mob.yaw = math.degrees(math.atan2(-dx, dz))
+
+
+def _others(mob, server):
+    manager = getattr(server, "entity_manager", None)
+    return [other for other in manager.of_kind("mob")
+            if other.mob_type == mob.mob_type and other is not mob and other.health > 0] if manager is not None else []
+
+
+def _breed(mob, server) -> bool:
+    partner = mob.partner
+    if partner is None or not partner.alive or partner.health <= 0 or partner.in_love <= 0:
+        mob.love_time = 0
+        near = [(d, other) for other in _others(mob, server) if other.in_love > 0
+                and (d := mob.distance_squared_to(other.x, other.y, other.z)) <= 64.0]
+        partner = mob.partner = min(near, key=lambda pair: pair[0])[1] if near else None
+        if partner is None:
+            return False
+    _walk_to(mob, partner, 1.0, 1.0)
+    mob.love_time += 1
+    if mob.love_time >= 60:
+        if mob.distance_squared_to(partner.x, partner.y, partner.z) < 9.0:
+            breed(mob, partner, server)
+        mob.partner, mob.love_time = None, 0
+    return True
+
+
+def breed(mob, partner, server) -> None:
+    """Animal.spawnChildFromBreeding"""
+    child = offspring(mob, partner, server)
+    child.x, child.y, child.z = mob.x, mob.y, mob.z
+    player = next((p for cause in (mob.love_cause, partner.love_cause) if cause is not None
+                   for p in server.get_online_players() if str(getattr(p, "uuid", "")) == str(cause)), None)
+    if player is not None:
+        from .advancement_triggers import fire
+        fire(player, "bred_animals", server, entity=mob, partner=partner, child=child)
+    for parent in (mob, partner):
+        set_age(parent, BREED_COOLDOWN)
+        parent.in_love, parent.partner = 0, None
+    server.entity_manager.add_entity(child)
+    _announce(server, child)
+    _queue(server, ("status", mob, EVENT_LOVE))
+    if (getattr(server, "gamerules", None) or {}).get("doMobLoot", True):
+        _announce(server, server.entity_manager.create_experience_orb(mob.x, mob.y, mob.z, _rng.randrange(7) + 1))
+
+
+def offspring(mob, partner, server):
+    """getBreedOffspring, as a baby. The caller places it and adds it to the world."""
+    from .entities import MobEntity
+    child = MobEntity(server.get_next_entity_id(), mob.x, mob.y, mob.z, mob.mob_type)
+    if mob.mob_type == "sheep":
+        child.color = _mixed(mob.color, partner.color)
+    set_age(child, BABY_AGE)
+    return child
+
+
+def _mixed(first: str, second: str) -> str:
+    """Sheep.getOffspringColor: the dye the two dyes craft into, or the colour of either parent."""
+    from .crafting import match_crafting_grid
+    from .workstations import dye_color
+    found = match_crafting_grid([f"minecraft:{first}_dye", f"minecraft:{second}_dye"], 2)
+    return (dye_color(found[0]) if found else None) or _rng.choice((first, second))
+
+
+def _tempting_players(server) -> list:
+    """(player, items in its hands) of the players an animal can see, once per tick for all animals."""
+    manager = getattr(server, "entity_manager", None)
+    stamp = getattr(manager, "tick_stamp", None)
+    cached = getattr(manager, "tempting", None)
+    if cached is not None and stamp is not None and cached[0] == stamp:
+        return cached[1]
+    found = []
+    for player in server.get_online_players():
+        inventory = getattr(player, "inventory_obj", None)
+        if inventory is None or player.gamemode == "spectator" or getattr(player, "_dead", False):
+            continue
+        stacks = (inventory.get_slot(player.selected_hotbar_slot), inventory.get_slot(40))
+        items = {stack.item_id for stack in stacks if stack is not None and not stack.is_empty}
+        if items:
+            found.append((player, items))
+    if manager is not None:
+        manager.tempting = (stamp, found)
+    return found
+
+
+def _tempt(mob, server) -> bool:
+    if mob.calm_down > 0:
+        mob.calm_down -= 1
+        return False
+    players = _tempting_players(server)
+    if not players and not mob.tempted:
+        return False
+    best, best_distance = None, math.inf
+    for player, items in players:
+        if items.isdisjoint(item_tag(mob.animal.food)) and items.isdisjoint(mob.animal.also_tempts):
+            continue
+        reach = 8.0 if getattr(player, "sneaking", False) else 10.0             # LivingEntity.getVisibilityPercent
+        distance = mob.distance_squared_to(player.x, player.y, player.z)
+        if distance <= reach * reach and distance < best_distance:
+            best, best_distance = player, distance
+    if best is None:
+        if mob.tempted:
+            mob.tempted, mob.calm_down = False, 100
+        return False
+    mob.tempted = True
+    _walk_to(mob, best, mob.animal.tempt_speed, 6.25)
+    return True
+
+
+def _follow_parent(mob, server) -> bool:
+    parent = mob.parent
+    if parent is None:
+        if (mob.age_ticks + mob.entity_id) % 10:
+            return False
+        near = [(mob.distance_squared_to(o.x, o.y, o.z), o) for o in _others(mob, server)
+                if o.age >= 0 and abs(o.x - mob.x) <= 8.0 and abs(o.z - mob.z) <= 8.0 and abs(o.y - mob.y) <= 4.0]
+        if not near:
+            return False
+        parent = min(near, key=lambda pair: pair[0])[1]
+    distance = mob.distance_squared_to(parent.x, parent.y, parent.z)
+    if not parent.alive or parent.health <= 0 or distance < 9.0 or distance > 256.0:
+        mob.parent = None
+        return False
+    mob.parent = parent
+    _walk_to(mob, parent, mob.animal.follow_speed, 0.0)
+    return True
+
+
+def _grass_at(mob, server):
+    """(position, is a grass block) of what the sheep can eat, or None."""
+    from .random_ticks import _name_props
+    x, y, z = math.floor(mob.x), math.floor(mob.y), math.floor(mob.z)
+    if _name_props(server.get_block_at(x, y, z))[0] == "minecraft:short_grass":
+        return (x, y, z), False
+    if _name_props(server.get_block_at(x, y - 1, z))[0] == "minecraft:grass_block":
+        return (x, y - 1, z), True
+    return None
+
+
+def _eat_grass(mob, server) -> bool:
+    if mob.eat_ticks <= 0:
+        # goals start every second tick
+        if (mob.age_ticks + mob.entity_id) % 2 or _rng.randrange(50 if mob.age < 0 else 1000):
+            return False
+        if _grass_at(mob, server) is None:
+            return False
+        mob.eat_ticks = 40
+        _queue(server, ("status", mob, EVENT_EAT_GRASS))
+    mob.eat_ticks -= 1
+    mob.vx = mob.vz = 0.0
+    if mob.eat_ticks == 4:
+        _queue(server, ("eat", mob))
+    return True
+
+
+# ---------------------------------------------------------------- what the clients are told
+
+def _queue(server, event: tuple) -> None:
+    events = getattr(getattr(server, "entity_manager", None), "mob_events", None)
+    if events is not None:
+        events.append(event)
+
+
+async def run_events(server) -> None:
+    """Send what the mobs did in this tick (the entity tick itself is synchronous)."""
+    manager = server.entity_manager
+    if not manager.mob_events:
+        return
+    events, manager.mob_events = manager.mob_events, []
+    for kind, mob, *values in events:
+        if kind == "status":
+            await _send_status(server, mob, *values)
+        elif kind == "sound":
+            await play_sound(server, mob, *values)
+        elif mob.alive and mob.health > 0:
+            await _eat(mob, server)
+
+
+async def _send_status(server, mob, event: int) -> None:
+    from protocol.data_types import write_byte, write_int
+    from protocol.packet_map import get_clientbound_packet
+    for player in server.get_online_players():
+        if mob.entity_id in player.tracked_entities:
+            pid = get_clientbound_packet(player.protocol_version, "entity_status")
+            if pid is not None:
+                await player.send_packet(pid, write_int(mob.entity_id) + write_byte(event))
+
+
+async def play_sound(server, mob, sound: str, volume: float = 1.0, pitch: float = 1.0, category: int = SOUND_NEUTRAL,
+                     exclude=None) -> None:
+    if hasattr(server, "play_sound"):           # play_sound takes a block position and adds a half
+        await server.play_sound((mob.x - 0.5, mob.y - 0.5, mob.z - 0.5), "minecraft:" + sound, volume, pitch,
+                                category, exclude=exclude)
+
+
+async def _eat(mob, server) -> None:
+    """EatBlockGoal.tick at the bite, and Sheep.ate"""
+    found = _grass_at(mob, server)
+    if found is None:
+        return
+    pos, is_block = found
+    if (getattr(server, "gamerules", None) or {}).get("mobGriefing", True):
+        from handlers.play.blocks import _broadcast_block_break_effect, _broadcast_block_change
+        from .blocks import AIR, DIRT
+        from .editing import set_world_block
+        await _broadcast_block_break_effect(server, None, *pos, server.get_block_at(*pos))
+        state = DIRT if is_block else AIR
+        set_world_block(server, *pos, state, flags=2 if is_block else 3, by_player=False)
+        await _broadcast_block_change(server, *pos, state)
+    from .vibrations import post
+    post(server, "eat", (mob.x, mob.y, mob.z), mob)
+    mob.sheared = False
+    if mob.age < 0:
+        age_up(mob, 60)

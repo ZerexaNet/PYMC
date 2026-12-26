@@ -188,6 +188,14 @@ def _fall(ctx, c) -> bool:
         and all(_in_range(limits, fallen[axis]) for axis, limits in c.get("distance", {}).items())
 
 
+def _bred(ctx, c) -> bool:
+    """BredAnimalsTrigger: the parents match in either order."""
+    def one(name, entity) -> bool:
+        return name not in c or _holds(ctx, c[name], entity)
+    return one("child", ctx.child) and (one("parent", ctx.entity) and one("partner", ctx.partner)
+                                        or one("parent", ctx.partner) and one("partner", ctx.entity))
+
+
 def _always(ctx, c) -> bool:
     return True
 
@@ -207,6 +215,7 @@ _MATCHERS = {
     "crafter_recipe_crafted": lambda ctx, c: "ingredients" not in c and ctx.recipe == c["recipe_id"],
     "effects_changed": _effects,
     "fall_from_height": _fall,
+    "bred_animals": _bred,
     "avoid_vibration": _always,
 }
 _index: dict[str, list] = {}
@@ -227,7 +236,7 @@ def _criteria(trigger: str) -> list:
 def fire(conn, trigger: str, server=None, **values) -> None:
     """SimpleCriterionTrigger.trigger. Safe in synchronous game code; the client is told on the next tick.
 
-    Values: item (ItemStack), entity, pos (block), stacks, level, recipe, effects, start (point)."""
+    Values: item (ItemStack), entity, pos (block), stacks, level, recipe, effects, start (point), partner and child."""
     progress = getattr(conn, "advancement_progress", None)
     if progress is None or getattr(conn, "gamemode", "") == "spectator":
         return

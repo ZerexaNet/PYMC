@@ -322,7 +322,7 @@ class Client(unittest.TestCase):
         asyncio.run(sync_mob_state(server))
         (packet, payload), = sent
         self.assertEqual(packet, 0x58)
-        self.assertTrue(payload.endswith(b"\x09\x03" + struct.pack(">f", 6.0) + b"\xff"))
+        self.assertIn(b"\x09\x03" + struct.pack(">f", 6.0), payload)
         sent.clear()
         mob.attributes.set_base("generic.max_health", 24)
         asyncio.run(sync_mob_state(server))

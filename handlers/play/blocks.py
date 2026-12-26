@@ -677,6 +677,10 @@ async def _use_item_on(conn: Connection, server, hand: int,
         except Exception as e:
             logger.warning(f"Block behavior error for {target_name}: {e}")
 
+    from handlers.play.mob_interact import use_spawn_egg
+    if await use_spawn_egg(conn, server, hand, (target_x, target_y, target_z), face, target_block):
+        return
+
     # 2b. Minecarts go onto rails (MinecartItem.useOn)
     inv = getattr(conn, "inventory_obj", None)
     held = inv.get_held_item_from_slot(conn.selected_hotbar_slot) if inv is not None else None
