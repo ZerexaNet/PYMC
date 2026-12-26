@@ -62,6 +62,9 @@ SUPPLIERS = {
     "creeper": _MONSTER | {"generic.movement_speed": 0.25},
     "spider": _MONSTER | {"generic.max_health": 16.0, "generic.movement_speed": 0.30000001192092896},
 }
+SUPPLIERS["husk"] = SUPPLIERS["zombie_villager"] = SUPPLIERS["zombie"]
+SUPPLIERS["stray"] = SUPPLIERS["skeleton"]
+SUPPLIERS["bogged"] = SUPPLIERS["skeleton"] | {"generic.max_health": 16.0}
 
 
 def attribute_name(text: str) -> str | None:

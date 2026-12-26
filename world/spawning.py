@@ -1,73 +1,139 @@
 # ============================================================
 # PyMC - natural mob spawning and despawning
 #
-# Rules follow vanilla 1.21.1 for the mobs the server has:
-#   * hostile mobs (zombie, skeleton, creeper, spider) spawn where the light a
-#     mob sees is 7 or less: max(block light, sky light - sky darkness), where
-#     the sky darkness is 11 at night and 0 by day; they never spawn in peaceful;
-#   * passive mobs (pig, cow, sheep, chicken) spawn on grass in light 9 or more;
-#   * no spawn within 24 blocks of a player, no spawn in water or lava;
-#   * caps: 70 hostile and 10 passive mobs per online player;
-#   * despawn: a hostile mob with no player within 128 blocks is removed, further than
-#     32 blocks from every player with a small chance. Animals (Animal.removeWhenFarAway)
-#     and mobs with PersistenceRequired stay; world/entity_storage.py puts the mobs of
-#     chunks that nobody is near on disk.
+# NaturalSpawner of vanilla 1.21.1, for the mobs the server has:
+#   * which mob spawns comes from the biome (world/data/biome_spawns.json: weights and group sizes). A pick that
+#     PyMC does not have yet (witch, rabbit, ...) spawns nothing, so the shares of the others stay right;
+#   * monsters try a random height between the bottom of the world and the surface, so they also spawn in caves.
+#     They need block light 0 and, by chance, a sky light of 0 to 7; never in peaceful;
+#   * animals spawn on grass in light 9 or more;
+#   * groups walk up to 5 blocks per step from the first position, at most 4 mobs per attempt;
+#   * not within 24 blocks of a player or of the world spawn, nor further than 128 from every player;
+#   * caps: 70 monsters and 10 animals per 289 chunks around the players, and per player nearby;
+#   * despawn: a monster with no player within 128 blocks is removed, further than 32 blocks from every player
+#     with a small chance. Animals (Animal.removeWhenFarAway) and mobs with PersistenceRequired stay;
+#     world/entity_storage.py puts the mobs of chunks that nobody is near on disk.
 #
-# Approximations: spawn positions are on the surface of the ring around a player
-# (vanilla also spawns in caves), there is no group spawning, and the sky darkness
-# ignores weather. The light of a chunk comes from world.lighting (per chunk).
+# Differences: vanilla tries every chunk every tick, PyMC some chunks every 10 ticks, of those that are in
+# memory in decoded form. World generation does not place animals here, so they try the surface more often than
+# vanilla's 400 ticks. No spawn costs, no structures. The light comes from world.lighting (per chunk).
 # ============================================================
 
 from __future__ import annotations
 
+import json
 import math
 import random
+from functools import cache
+from pathlib import Path
 
-from .animals import finalize_spawn
-from .blocks import AIR, GRASS_BLOCK, LAVA, WATER
+from . import animals, monsters
+from .blocks import AIR, GRASS_BLOCK
 
-HOSTILE = ("zombie", "skeleton", "creeper", "spider")
+HOSTILE = ("zombie", "skeleton", "creeper", "spider", "husk", "stray", "bogged", "zombie_villager")
 PASSIVE = ("pig", "cow", "sheep", "chicken")
+CATEGORIES = {"hostile": "monster", "passive": "creature"}
 
 SPAWN_INTERVAL = 10         # ticks between spawn cycles
 DESPAWN_INTERVAL = 200      # ticks between despawn checks
-ATTEMPTS = 6                # spawn attempts per player per category and cycle
+ATTEMPTS = {"hostile": 144, "passive": 6}       # tries per player and cycle, each in a random chunk
 MIN_DISTANCE = 24.0         # no spawns closer than this to any player
-MAX_RING = 96              # spawn attempts land this far (at most) from the player
-HOSTILE_CAP = 70            # per online player
-PASSIVE_CAP = 10            # per online player
+CHUNK_RADIUS = 8            # chunks around a player that count and spawn mobs
+FULL_AREA = 17 * 17         # the chunks a cap is for
+MAX_CLUSTER = 4             # Mob.getMaxSpawnClusterSize
+HOSTILE_CAP = 70
+PASSIVE_CAP = 10
 DESPAWN_FAR = 128.0         # removed at once beyond this
 DESPAWN_SOFT = 32.0         # hostile mobs beyond this may be removed
 DESPAWN_CHANCE = 0.25       # chance per check for a hostile mob beyond DESPAWN_SOFT
 CHUNK_LIGHT_TTL = 200       # ticks a chunk's light is reused for
 CHUNK_LIGHT_LIMIT = 256
-_LIQUIDS = frozenset({WATER, LAVA})
 
 
-def sky_darkness(world_time: int) -> int:
-    """How much the sky light is darkened at this time of day (vanilla: 11 at night)."""
-    return 11 if 13000 <= int(world_time) % 24000 <= 23000 else 0
+@cache
+def _biome_table() -> dict:
+    path = Path(__file__).resolve().parent / "data" / "biome_spawns.json"
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
-def brightness(block_light: int, sky_light: int, darkness: int) -> int:
-    """The light a mob sees (vanilla's getBrightness)."""
-    return max(block_light, sky_light - darkness)
+def pick_spawn(category: str, biome: str | None, rng) -> tuple[str, int] | None:
+    """A mob of the biome by weight and the size of its group. None when nothing spawns in the biome.
+    Chunks without biomes count as plains."""
+    entries = _biome_table().get((biome or "plains").removeprefix("minecraft:"), {}).get(CATEGORIES[category])
+    if not entries:
+        return None
+    roll = rng.randrange(sum(entry[1] for entry in entries))
+    for name, weight, low, high in entries:
+        roll -= weight
+        if roll < 0:
+            return name, rng.randint(low, high)
+    return None
 
 
-def can_spawn(category: str, mob_type: str, feet: int | None, head: int | None,
-              ground: int | None, light: int, sky_raw: int, block_raw: int, passable) -> bool:
-    """Whether a mob of this kind can stand at the position (pure function, tested)."""
-    if feet is None or head is None or ground is None:
+def finalize_spawn(mob, rng=random, group: dict | None = None) -> None:
+    """Mob.finalizeSpawn, for mobs that do not come from breeding or saved data. ``group`` is shared by the mobs
+    of one group."""
+    group = {} if group is None else group
+    animals.finalize_spawn(mob, rng, group)
+    monsters.finalize_spawn(mob, rng, group)
+
+
+# ------------------------------------------------------------ rules of a position
+
+def monster_light_ok(sky_light: int, block_light: int, darkness: int, rng) -> bool:
+    """Monster.isDarkEnoughToSpawn in the overworld. ``darkness`` is what the time and the weather take off the
+    sky light."""
+    if sky_light > rng.randrange(32) or block_light > 0:
         return False
-    if not passable(feet) or not passable(head) or feet in _LIQUIDS or head in _LIQUIDS:
+    return max(block_light, sky_light - darkness) <= rng.randrange(8)
+
+
+@cache
+def _bad_places() -> tuple[frozenset[int], frozenset[int]]:
+    """(states a mob does not spawn in though it could walk there, states with a full top it does not spawn on)"""
+    from .chunk_io import STATE_ID_TO_BLOCK
+    from .lighting import _light_tables
+    from .random_ticks import _has_fluid
+    emission = _light_tables()[1]
+    inside, below = set(), set()
+    for state, (name, _) in STATE_ID_TO_BLOCK.items():
+        short = name.removeprefix("minecraft:")
+        if (_has_fluid(state) or short.endswith(("_button", "_pressure_plate", "rail"))
+                or short in ("lever", "redstone_wire", "redstone_torch", "redstone_wall_torch", "tripwire_hook",
+                             "fire", "soul_fire", "wither_rose", "sweet_berry_bush", "powder_snow")):
+            inside.add(state)
+        if (short.endswith(("leaves", "glass")) or short in ("bedrock", "barrier", "magma_block")
+                or (emission[state] >= 14 and short != "jack_o_lantern")):
+            below.add(state)
+    return frozenset(inside), frozenset(below)
+
+
+def _empty(state) -> bool:
+    """NaturalSpawner.isValidEmptySpawnBlock"""
+    return state is not None and _passable(state) and state not in _bad_places()[0]
+
+
+@cache
+def _can_stand_on(state: int) -> bool:
+    """BlockState.isValidSpawn"""
+    from .rs.blocks import is_face_sturdy
+    return state not in _bad_places()[1] and is_face_sturdy(state, "up")
+
+
+def can_spawn(category: str, mob_type: str, feet: int | None, head: int | None, ground: int | None) -> bool:
+    """Whether the blocks at a position allow a mob of this kind (the light is a separate check)."""
+    if mob_type not in (HOSTILE if category == "hostile" else PASSIVE):
         return False
-    if passable(ground) or ground == AIR:
+    if ground is None or not _empty(feet) or not _empty(head) or not _can_stand_on(ground):
         return False
-    if category == "hostile":
-        return mob_type in HOSTILE and light <= 7
-    if category == "passive":
-        return mob_type in PASSIVE and ground == GRASS_BLOCK and max(block_raw, sky_raw) >= 9
-    return False
+    return category == "hostile" or ground == GRASS_BLOCK
+
+
+def _fits(server, x: int, y: int, z: int, mob_type: str) -> bool:
+    """Level.noCollision for the wide mobs; the others fit when the block and the one above are free."""
+    if mob_type != "spider":
+        return True
+    return all(_passable(server.get_block_at(x + dx, y, z + dz)) for dx in (-1, 0, 1) for dz in (-1, 0, 1))
 
 
 # ------------------------------------------------------------ light of a chunk
@@ -101,36 +167,140 @@ def _light_at(server, x: int, y: int, z: int, stamp: int):
 
 # ------------------------------------------------------------ spawning
 
-def _spawn_position(server, player, rng: random.Random):
-    """A random surface position in a ring around the player, or None."""
-    angle = rng.random() * math.tau
-    radius = rng.uniform(MIN_DISTANCE, MAX_RING)
-    x = math.floor(player.x + math.cos(angle) * radius)
-    z = math.floor(player.z + math.sin(angle) * radius)
-    top = min(318, int(player.y) + 24)
-    bottom = max(-63, int(player.y) - 40)
-    for y in range(top, bottom, -1):
-        feet = server.get_block_at(x, y, z)
-        if feet is None:
-            return None
-        ground = server.get_block_at(x, y - 1, z)
-        if ground is not None and ground != AIR and not _passable(ground) and _passable(feet):
-            return x, y, z
-    return None
-
-
 def _passable(block_id) -> bool:
     from .entities import _is_passable
     return _is_passable(block_id)
 
 
-def _too_close(players, x: float, y: float, z: float) -> bool:
-    limit = MIN_DISTANCE * MIN_DISTANCE
-    for player in players:
-        dx, dz = player.x - x, player.z - z
-        if dx * dx + dz * dz < limit:
-            return True
-    return False
+def _surface(chunk, x: int, z: int) -> int:
+    """Heightmap WORLD_SURFACE: one above the highest block of a column"""
+    x, z = x & 15, z & 15
+    for level in range(len(chunk) - 1, -1, -1):
+        if chunk[level][z][x]:
+            return level - 63
+    return -64
+
+
+def _nearest_squared(players, x: float, y: float, z: float) -> float:
+    return min((p.x - x) ** 2 + (p.y - y) ** 2 + (p.z - z) ** 2 for p in players)
+
+
+def _chunks_around(players) -> set[tuple[int, int]]:
+    span = range(-CHUNK_RADIUS, CHUNK_RADIUS + 1)
+    return {(math.floor(p.x) // 16 + dx, math.floor(p.z) // 16 + dz) for p in players for dx in span for dz in span}
+
+
+class _Caps:
+    """NaturalSpawner.SpawnState: how many mobs there are, in all and near each player (LocalMobCapCalculator)."""
+
+    def __init__(self, server, players, area: int):
+        self.players = players
+        self.limits = {"hostile": HOSTILE_CAP, "passive": PASSIVE_CAP}
+        self.total = dict.fromkeys(self.limits, 0)
+        self.near = {category: [0] * len(players) for category in self.limits}
+        self.area = area
+        for mob in server.entity_manager.of_kind("mob"):
+            category = mob.profile.get("category")
+            if category in self.total and not getattr(mob, "persistent", False):
+                self.add(category, math.floor(mob.x) >> 4, math.floor(mob.z) >> 4)
+
+    def _close(self, cx: int, cz: int) -> list[int]:
+        return [i for i, p in enumerate(self.players)
+                if (cx * 16 + 8 - p.x) ** 2 + (cz * 16 + 8 - p.z) ** 2 < DESPAWN_FAR * DESPAWN_FAR]
+
+    def add(self, category: str, cx: int, cz: int) -> None:
+        self.total[category] += 1
+        for i in self._close(cx, cz):
+            self.near[category][i] += 1
+
+    def full(self, category: str) -> bool:
+        return self.total[category] >= self.limits[category] * self.area // FULL_AREA
+
+    def allows(self, category: str, cx: int, cz: int) -> bool:
+        return not self.full(category) and any(self.near[category][i] < self.limits[category]
+                                               for i in self._close(cx, cz))
+
+
+class _Cycle:
+    """What the attempts of one spawn cycle share."""
+
+    def __init__(self, server, players, chunks, stamp: int, rng):
+        from .daylight_detector import _weather, sky_darken
+        self.server, self.players, self.chunks, self.stamp, self.rng = server, players, chunks, stamp, rng
+        rain, thunder = _weather(server)
+        self.darkness = 10 if thunder else sky_darken(int(getattr(server, "world_time", 0)), rain, thunder)
+        self.world_spawn = getattr(server, "spawn_position", None)
+
+    def far_enough(self, x: float, y: float, z: float) -> bool:
+        """isRightDistanceToPlayerAndSpawnPoint, and the 128 blocks of isValidSpawnPostitionForType"""
+        nearest = _nearest_squared(self.players, x, y, z)
+        if nearest <= MIN_DISTANCE ** 2 or nearest > DESPAWN_FAR ** 2:
+            return False
+        spawn = self.world_spawn
+        return spawn is None or sum((a + 0.5 - b) ** 2 for a, b in zip(spawn, (x, y + 0.5, z))) >= MIN_DISTANCE ** 2
+
+    def light_ok(self, category: str, mob_type: str, x: int, y: int, z: int) -> bool:
+        light = _light_at(self.server, x, y, z, self.stamp)
+        if light is None:
+            return False
+        block_light, sky_light = light
+        if category == "passive":                   # Animal.isBrightEnoughToSpawn
+            return max(block_light, sky_light) > 8
+        if mob_type == "husk" or mob_type == "stray":
+            if not monsters.sees_sky(self.server, x, y, z):
+                return False
+        return monster_light_ok(sky_light, block_light, self.darkness, self.rng)
+
+    def attempt(self, category: str, caps: _Caps, cx: int, cz: int) -> int:
+        """NaturalSpawner.spawnCategoryForPosition from a random position of the chunk"""
+        from .advancement_triggers import biome_at
+        server, rng = self.server, self.rng
+        chunk = server.world_storage.load_generated_chunk(cx, cz)
+        if chunk is None:
+            return 0
+        x0, z0 = cx * 16 + rng.randrange(16), cz * 16 + rng.randrange(16)
+        y = _surface(chunk, x0, z0)
+        if category == "hostile":
+            y = rng.randint(-64, y)
+        if not -63 <= y < 319 or not _passable(chunk[y + 64][z0 & 15][x0 & 15]):
+            return 0
+        spawned = 0
+        for _ in range(3):
+            x, z = x0, z0
+            picked, group = None, {}
+            size, step = math.ceil(rng.random() * 4.0), 0
+            while step < size:
+                step += 1
+                x += rng.randrange(6) - rng.randrange(6)
+                z += rng.randrange(6) - rng.randrange(6)
+                if (x >> 4, z >> 4) not in self.chunks:
+                    continue
+                if not self.far_enough(x + 0.5, y, z + 0.5):
+                    continue
+                if picked is None:
+                    picked = pick_spawn(category, biome_at(server, x, y, z), rng)
+                    if picked is None:
+                        break
+                    size = picked[1]
+                kind = picked[0]
+                get = server.get_block_at
+                if not (can_spawn(category, kind, get(x, y, z), get(x, y + 1, z), get(x, y - 1, z))
+                        and _fits(server, x, y, z, kind) and self.light_ok(category, kind, x, y, z)):
+                    continue
+                if caps.full(category):
+                    return spawned
+                mob = server.entity_manager.create_mob(x + 0.5, y, z + 0.5, mob_type=kind)
+                mob.yaw = rng.random() * 360.0 - 180.0
+                finalize_spawn(mob, rng, group)
+                caps.add(category, x >> 4, z >> 4)
+                spawned += 1
+                if spawned >= MAX_CLUSTER:
+                    return spawned
+        return spawned
+
+
+def _is_peaceful(server) -> bool:
+    return str(getattr(server, "config", {}).get("difficulty", "easy")).lower() == "peaceful"
 
 
 def run_spawning(server, tick_count: int) -> int:
@@ -141,55 +311,27 @@ def run_spawning(server, tick_count: int) -> int:
     if not players:
         return 0
     config = getattr(server, "config", {})
-    peaceful = str(config.get("difficulty", "easy")).lower() == "peaceful"
-    world_time = int(getattr(server, "world_time", 0))
-    darkness = sky_darkness(world_time)
-    rng = random.Random(tick_count ^ (server.next_entity_id * 2654435761))
-    manager = server.entity_manager
-    stamp = tick_count
-
-    counts = {"hostile": 0, "passive": 0}
-    for mob in manager.of_kind("mob"):
-        category = mob.profile.get("category")
-        if category in counts:
-            counts[category] += 1
-    caps = {"hostile": HOSTILE_CAP * len(players), "passive": PASSIVE_CAP * len(players)}
-    enabled = {"hostile": config.get("spawn-monsters", True) and not peaceful,
+    enabled = {"hostile": config.get("spawn-monsters", True) and not _is_peaceful(server),
                "passive": config.get("spawn-animals", True)}
-
+    around = _chunks_around(players)
+    caps = _Caps(server, players, len(around))
     storage = getattr(server, "entity_storage", None)
+    chunks = sorted(around if storage is None else around.intersection(storage.active))
+    wanted = [category for category in ATTEMPTS if enabled[category] and not caps.full(category)]
+    if not chunks or not wanted:
+        return 0
+    rng = random.Random(tick_count ^ (server.next_entity_id * 2654435761))
+    decoded = getattr(server.world_storage, "decoded_chunks", None)
+    if decoded is not None:                         # decode one more chunk per cycle, not dozens
+        ready = decoded()
+        others = [chunk for chunk in chunks if chunk not in ready]
+        chunks = [chunk for chunk in chunks if chunk in ready] + ([rng.choice(others)] if others else [])
+    cycle = _Cycle(server, players, frozenset(chunks), tick_count, rng)
     spawned = 0
-    for player in players:
-        for category in ("hostile", "passive"):
-            if not enabled[category]:
-                continue
-            for _ in range(ATTEMPTS):
-                if counts[category] >= caps[category]:
-                    break
-                pos = _spawn_position(server, player, rng)
-                if pos is None:
-                    continue
-                x, y, z = pos
-                if storage is not None and (x >> 4, z >> 4) not in storage.active:
-                    continue
-                if _too_close(players, x + 0.5, y, z + 0.5):
-                    continue
-                kinds = HOSTILE if category == "hostile" else PASSIVE
-                mob_type = rng.choice(kinds)
-                light = _light_at(server, x, y, z, stamp)
-                if light is None:
-                    continue
-                block_light, sky_light = light
-                feet = server.get_block_at(x, y, z)
-                head = server.get_block_at(x, y + 1, z)
-                ground = server.get_block_at(x, y - 1, z)
-                level = brightness(block_light, sky_light, darkness)
-                if not can_spawn(category, mob_type, feet, head, ground, level,
-                                 sky_light, block_light, _passable):
-                    continue
-                finalize_spawn(manager.create_mob(x + 0.5, y, z + 0.5, mob_type=mob_type), rng)
-                counts[category] += 1
-                spawned += 1
+    for category in wanted:
+        for cx, cz in rng.choices(chunks, k=ATTEMPTS[category] * len(players)):
+            if caps.allows(category, cx, cz):
+                spawned += cycle.attempt(category, caps, cx, cz)
     return spawned
 
 
@@ -200,9 +342,14 @@ def run_despawning(server, tick_count: int) -> int:
     players = server.get_online_players()
     manager = server.entity_manager
     rng = random.Random(tick_count * 31 + server.next_entity_id)
+    peaceful = _is_peaceful(server)
     removed = 0
     for mob in list(manager.of_kind("mob")):
         category = mob.profile.get("category")
+        if peaceful and category == "hostile":      # Mob.checkDespawn: also the persistent ones
+            manager.remove_entity(mob.entity_id)
+            removed += 1
+            continue
         if not players or category != "hostile" or getattr(mob, "persistent", False):
             continue
         nearest = min(math.hypot(p.x - mob.x, p.z - mob.z) for p in players)

@@ -83,8 +83,13 @@ def fall_in_love(mob, player, server) -> None:
     _queue(server, ("status", mob, EVENT_LOVE))
 
 
-def finalize_spawn(mob, rng=_rng) -> None:
-    """Sheep.finalizeSpawn: the colour of a sheep that did not come from breeding or from saved data."""
+def finalize_spawn(mob, rng, group: dict) -> None:
+    """AgeableMob.finalizeSpawn: from the second animal of a group on, 1 in 20 is a baby. Sheep.finalizeSpawn: the
+    colour of a sheep that did not come from breeding or from saved data. See spawning.finalize_spawn."""
+    if mob.animal is not None:
+        if group.get("animals", 0) > 0 and rng.random() <= 0.05:
+            set_age(mob, BABY_AGE)
+        group["animals"] = group.get("animals", 0) + 1
     if mob.mob_type == "sheep":
         roll = rng.randrange(100)
         mob.color = ("black" if roll < 5 else "gray" if roll < 10 else "light_gray" if roll < 15
@@ -331,6 +336,10 @@ async def run_events(server) -> None:
             await _send_status(server, mob, *values)
         elif kind == "sound":
             await play_sound(server, mob, *values)
+        elif kind == "burn":
+            if mob.alive and mob.health > 0:
+                from .monsters import burn
+                await burn(mob, server)
         elif mob.alive and mob.health > 0:
             await _eat(mob, server)
 
