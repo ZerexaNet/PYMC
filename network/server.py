@@ -1217,6 +1217,8 @@ class MinecraftServer:
             run_despawning(self, tick_count)
         await self._tick_entity_interactions()
         await sync_mob_state(self)
+        from world.mob_equipment import sync as sync_equipment
+        await sync_equipment(self)
         if tick_count % 10 == 0:
             await self._tick_entity_sync()
 
@@ -1298,7 +1300,7 @@ class MinecraftServer:
             if player.gamemode not in {"creative", "spectator"}:
                 await _damage_player(player, 5.0, "闪电", self)
         for mob in hit_by(bolt, self.entity_manager.of_kind("mob")):
-            damage_mob(self, mob, 5.0)
+            damage_mob(self, mob, 5.0, damage_type="minecraft:lightning_bolt")
 
     async def _tick_redstone(self):
         """Run one redstone game tick and send the results to the players."""
@@ -1562,13 +1564,32 @@ class MinecraftServer:
                         await send_inventory_sync(player)
                     break
 
+            if entity.kind == "arrow" and entity.in_ground and entity.shake <= 0:
+                for player in players:
+                    if (abs(entity.x - player.x) > 1.55 or abs(entity.z - player.z) > 1.55
+                            or not (-1.0 <= entity.y - player.y <= 2.3) or not entity.can_pick_up(player)
+                            or getattr(player, "_dead", False) or player.gamemode == "spectator"):
+                        continue
+                    if player.inventory_obj.add_item(entity.item.copy()) > 0:
+                        continue
+                    from world.inventory import send_inventory_sync
+                    self.entity_manager.remove_entity(entity.entity_id)
+                    player.inventory_state_id += 1
+                    await _send_collect_entity(player, entity.entity_id, player.entity_id, 1)
+                    await send_inventory_sync(player)
+                    break
+                continue
+
             if entity.kind == "mob" and entity.metadata.get("category") == "hostile":
                 if not getattr(entity, "ai_enabled", True) or getattr(entity, "health", 1) <= 0:
                     continue
                 if getattr(entity, "attack_cooldown", 0) > 0:
                     continue
                 profile = getattr(entity, "profile", {})
-                is_ranged = bool(profile.get("ranged", False))
+                from world.mob_equipment import holds_bow, weapon_damage
+                from world.monsters import SKELETONS
+                if entity.mob_type in SKELETONS and holds_bow(entity):
+                    continue                        # it shoots: world/skeleton.py
                 for player in players:
                     if player.gamemode in {"creative", "spectator"}:
                         continue
@@ -1578,11 +1599,10 @@ class MinecraftServer:
                     if entity.distance_squared_to(player.x, player.y, player.z) > attack_range * attack_range:
                         continue
                     entity.attack_cooldown = int(profile.get("attack_interval", 20))
-                    damage = float(profile.get("attack_damage", 2.0))
+                    damage = float(profile.get("attack_damage", 2.0)) + weapon_damage(entity)
                     mob_name = entity.metadata.get("mob_type", "生物")
-                    reason = f"{mob_name}的箭" if is_ranged else mob_name
                     before = player.health + getattr(player, "absorption", 0.0)
-                    await _damage_player(player, damage, reason, self)
+                    await _damage_player(player, damage, mob_name, self)
                     if 0 < player.health and player.health + getattr(player, "absorption", 0.0) < before:
                         from world.monsters import after_hit
                         await after_hit(entity, player, self)
@@ -1609,7 +1629,7 @@ class MinecraftServer:
         live_entities = {
             entity.entity_id: entity
             for entity in entities
-            if entity.kind in {"orb", "item", "mob", "lightning_bolt", "tnt", "minecart"}
+            if entity.kind in {"orb", "item", "mob", "lightning_bolt", "tnt", "minecart", "arrow"}
         }
 
         for conn in self.get_online_players():
@@ -1633,6 +1653,8 @@ class MinecraftServer:
                     else:
                         await _send_generic_entity_spawn(conn, entity)
                     conn.tracked_entities.add(entity.entity_id)
+                    continue
+                if entity.kind == "arrow":          # the clients move it themselves (world/arrows.py)
                     continue
                 # 高频传送包走批量发送, 合并为单次 TCP write
                 from handlers.play.entities import build_entity_teleport_payload

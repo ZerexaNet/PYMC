@@ -71,12 +71,12 @@ def pick_spawn(category: str, biome: str | None, rng) -> tuple[str, int] | None:
     return None
 
 
-def finalize_spawn(mob, rng=random, group: dict | None = None) -> None:
+def finalize_spawn(mob, rng=random, group: dict | None = None, server=None) -> None:
     """Mob.finalizeSpawn, for mobs that do not come from breeding or saved data. ``group`` is shared by the mobs
     of one group."""
     group = {} if group is None else group
     animals.finalize_spawn(mob, rng, group)
-    monsters.finalize_spawn(mob, rng, group)
+    monsters.finalize_spawn(mob, rng, group, server)
 
 
 # ------------------------------------------------------------ rules of a position
@@ -298,7 +298,7 @@ class _Cycle:
                     return spawned
                 mob = server.entity_manager.create_mob(x + 0.5, y, z + 0.5, mob_type=kind)
                 mob.yaw = rng.random() * 360.0 - 180.0
-                finalize_spawn(mob, rng, group)
+                finalize_spawn(mob, rng, group, server)
                 caps.add(category, x >> 4, z >> 4)
                 spawned += 1
                 if spawned >= MAX_CLUSTER:

@@ -336,6 +336,9 @@ class NativeRedstoneEngine(RedstoneEngine):
                 if mode == 4:
                     return len(detector_minecarts(self.server, x, y, z))
                 return detector_signal(self.server, x, y, z)
+            if mode == 6:
+                from ..arrows import in_button
+                return int(in_button(self.server, (x, y, z)))
             if mode == 3:
                 from types import SimpleNamespace
                 return int(registry().get("minecraft:tripwire")._entities_inside(
@@ -630,6 +633,11 @@ class NativeRedstoneEngine(RedstoneEngine):
         self.lib.vrs_lightning_strike(int(x), int(y), int(z))
         self._finish_step()
 
+    def on_projectile_hit(self, x: int, y: int, z: int, power: int, ticks: int):
+        """TargetBlock.onProjectileHit with the strength of the hit"""
+        self.lib.vrs_projectile_hit(int(x), int(y), int(z), int(power), int(ticks))
+        self._finish_step()
+
     def on_sculk_activate(self, x: int, y: int, z: int, power: int, frequency: int) -> bool:
         """SculkSensorBlock.activate: a vibration arrived. False when the sensor was not inactive."""
         done = self.lib.vrs_sculk_activate(int(x), int(y), int(z), int(power), int(frequency))
@@ -767,13 +775,21 @@ class NativeRedstoneEngine(RedstoneEngine):
             if stack.count <= 0:
                 container.items[index] = None
             dx, dy, dz = VEC.get(payload.get("facing") or "north", (0, 0, -1))
+            launched = False
             manager = getattr(self.server, "entity_manager", None)
             if manager is not None:
-                entity = manager.create_item(x + 0.5 + dx * 0.7, y + 0.5 + dy * 0.7 - 0.15, z + 0.5 + dz * 0.7,
-                                             item_name=item_name, count=1, stack=dispensed)
-                entity.vx, entity.vy, entity.vz = dx * 0.2, 0.1 + dy * 0.2, dz * 0.2
+                from ..arrows import dispense, is_arrow
+                if is_arrow(item_name) and payload.get("block") == "minecraft:dispenser":
+                    entity, launched = dispense(self.server, (x, y, z), (dx, dy, dz), dispensed), True
+                else:
+                    entity = manager.create_item(x + 0.5 + dx * 0.7, y + 0.5 + dy * 0.7 - 0.15, z + 0.5 + dz * 0.7,
+                                                 item_name=item_name, count=1, stack=dispensed)
+                    entity.vx, entity.vy, entity.vz = dx * 0.2, 0.1 + dy * 0.2, dz * 0.2
                 self.pending_effects.append(("entity_spawn", {"entity_id": entity.entity_id}))
-            self.pending_effects.append(("sound", {"pos": (x, y, z), "sound": "minecraft:block.dispenser.dispense"}))
+            sound = {"pos": (x, y, z), "sound": "minecraft:block.dispenser.dispense"}
+            if launched:
+                sound |= {"sound": "minecraft:block.dispenser.launch", "pitch": 1.2}
+            self.pending_effects.append(("sound", sound))
             self.lib.vrs_container_changed(x, y, z)
             return
         self.pending_effects.append(("sound", {"pos": (x, y, z), "sound": "minecraft:block.dispenser.fail"}))

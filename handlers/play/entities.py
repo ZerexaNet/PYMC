@@ -80,7 +80,7 @@ async def _send_generic_entity_spawn(conn: Connection, entity):
     payload.extend(write_angle(entity.pitch))
     payload.extend(write_angle(entity.yaw))
     payload.extend(write_angle(entity.yaw))
-    payload.extend(write_varint(0))
+    payload.extend(write_varint(getattr(entity, "spawn_data", 0)))
     payload.extend(write_short(_encode_entity_velocity_component(entity.vx)))
     payload.extend(write_short(_encode_entity_velocity_component(entity.vy)))
     payload.extend(write_short(_encode_entity_velocity_component(entity.vz)))
@@ -88,6 +88,14 @@ async def _send_generic_entity_spawn(conn: Connection, entity):
 
     if entity.kind == "mob" and conn.protocol_version == 767 and hasattr(entity, "attributes"):
         await _send_mob_state(conn, entity)
+        if any(entity.equipment):
+            from world.mob_equipment import send
+            await send(conn, entity)
+
+    if entity.kind == "arrow" and conn.protocol_version == 767:
+        from protocol.packet_map import get_clientbound_packet
+        from world.arrows import build_data
+        await conn.send_packet(get_clientbound_packet(767, "entity_metadata"), build_data(entity))
 
     if entity.kind == "minecart" and getattr(entity, "passenger", None) is not None:
         from protocol.packet_map import get_clientbound_packet
@@ -132,8 +140,8 @@ async def _send_generic_entity_spawn(conn: Connection, entity):
 
 
 def build_mob_data(mob) -> bytes:
-    """Set Entity Data: Entity 0 and 2-5, LivingEntity 9 (health, 1.0 for the client until it is told),
-    AgeableMob and Zombie 16 (baby), Slime 16, EnderMan 17-18, Sheep 17."""
+    """Set Entity Data: Entity 0 and 2-5, LivingEntity 8 (draws a bow), 9 (health, 1.0 for the client until it is
+    told) and 12 (arrows in it), Mob 15 (left-handed, aggressive: raised arms), AgeableMob and Zombie 16 (baby), Slime 16, EnderMan 17-18, Sheep 17."""
     from protocol.data_types import write_float
     from protocol.text import component_to_nbt
     from world.entity_nbt import _DYES, name_component
@@ -146,7 +154,10 @@ def build_mob_data(mob) -> bytes:
         out += component_to_nbt(name)
     for index, value in ((3, mob.custom_name_visible), (4, mob.silent), (5, mob.no_gravity)):
         out += write_ubyte(index) + write_varint(8) + write_boolean(value)
+    out += write_ubyte(8) + write_varint(0) + write_ubyte(0 if mob.draw_ticks is None else 1)
     out += write_ubyte(9) + write_varint(3) + write_float(mob.health)
+    out += write_ubyte(12) + write_varint(1) + write_varint(mob.arrow_count)
+    out += write_ubyte(15) + write_varint(0) + write_ubyte(_mob_flags(mob))
     if mob.animal is not None or mob.mob_type in ZOMBIES:
         out += write_ubyte(16) + write_varint(8) + write_boolean(mob.baby)
     if mob.mob_type == "slime":
@@ -157,6 +168,15 @@ def build_mob_data(mob) -> bytes:
     if mob.mob_type == "sheep":
         out += write_ubyte(17) + write_varint(0) + write_ubyte(_DYES.index(mob.color) | (0x10 if mob.sheared else 0))
     return bytes(out + write_ubyte(0xFF))
+
+
+def _mob_flags(mob) -> int:
+    """Mob.DATA_MOB_FLAGS_ID"""
+    from world.monsters import ZOMBIES
+    from world.snbt import number
+    aggressive = mob.aiming or (mob.mob_type in ZOMBIES and mob.aggressive_ticks >= 5)
+    return ((0 if mob.ai_enabled else 1) | (2 if number(mob.kept_nbt.get("LeftHanded")) else 0)
+            | (4 if aggressive else 0))
 
 
 async def _send_mob_state(conn: Connection, mob):
@@ -173,7 +193,8 @@ async def sync_mob_state(server):
     players = None
     for mob in server.entity_manager.of_kind("mob"):
         state = (mob.health, mob.custom_name, mob.custom_name_visible, mob.silent, mob.no_gravity, mob.glowing,
-                 mob.sheared, mob.color, mob.baby, mob.fire_ticks > 0, mob.size, mob.creepy, mob.stared, mob.attributes_version)
+                 mob.sheared, mob.color, mob.baby, mob.fire_ticks > 0, mob.size, mob.creepy, mob.stared, mob.attributes_version,
+                 mob.draw_ticks is not None, mob.arrow_count, _mob_flags(mob))
         if state == getattr(mob, "_sent_state", None):
             continue
         mob._sent_state = state
@@ -247,7 +268,7 @@ async def _send_visible_entities_to_player(conn: Connection, server):
         if entity.kind == "orb":
             await _send_experience_orb_spawn(conn, entity)
             conn.tracked_entities.add(entity.entity_id)
-        elif entity.kind in {"item", "mob", "tnt", "minecart"}:
+        elif entity.kind in {"item", "mob", "tnt", "minecart", "arrow"}:
             await _send_generic_entity_spawn(conn, entity)
             conn.tracked_entities.add(entity.entity_id)
 
@@ -261,7 +282,7 @@ async def broadcast_entity_spawn(server, entity):
         if entity.kind == "orb":
             await _send_experience_orb_spawn(conn, entity)
             conn.tracked_entities.add(entity.entity_id)
-        elif entity.kind in {"item", "mob", "lightning_bolt", "tnt", "minecart"}:
+        elif entity.kind in {"item", "mob", "lightning_bolt", "tnt", "minecart", "arrow"}:
             await _send_generic_entity_spawn(conn, entity)
             conn.tracked_entities.add(entity.entity_id)
 

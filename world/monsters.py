@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 import random
 
+from protocol.nbt import NbtByte
+
 ZOMBIES = frozenset({"zombie", "husk", "zombie_villager"})
 SKELETONS = frozenset({"skeleton", "stray", "bogged"})
 UNDEAD = ZOMBIES | SKELETONS
@@ -23,15 +25,28 @@ def set_baby(mob, baby: bool) -> None:
     mob.refresh_profile()
 
 
-def finalize_spawn(mob, rng, group: dict) -> None:
+def finalize_spawn(mob, rng, group: dict, server=None) -> None:
     """Zombie.finalizeSpawn: the first zombie decides whether the whole group are babies. Without chicken
-    jockeys, equipment and the random bonuses."""
+    jockeys and the random bonuses. Equipment: world/mob_equipment.py."""
     if mob.mob_type == "slime":
         from .slime import set_size
         set_size(mob, 1 << rng.randrange(3), True)
     if mob.mob_type in ZOMBIES:
         if group.setdefault("baby_zombies", rng.random() < BABY_CHANCE):
             set_baby(mob, True)
+    from . import mob_equipment
+    mob_equipment.finalize_spawn(mob, rng, server)
+    if rng.random() < 0.05:
+        mob.kept_nbt["LeftHanded"] = NbtByte(1)
+
+
+def tick_arrows(entity) -> None:
+    """LivingEntity.tick: the arrows that stick in a mob or a player fall off one by one"""
+    if entity.arrow_time <= 0:
+        entity.arrow_time = 20 * (30 - entity.arrow_count)
+    entity.arrow_time -= 1
+    if entity.arrow_time <= 0:
+        entity.arrow_count -= 1
 
 
 # ---------------------------------------------------------------- fire
@@ -73,7 +88,9 @@ def tick(mob, server) -> None:
                 server.entity_manager.mob_events.append(("burn", mob))
             mob.fire_ticks -= 1
     if mob.mob_type in SUN_SENSITIVE and in_sunlight(mob, server) and not is_wet(mob, server):
-        mob.fire_ticks = max(mob.fire_ticks, SUN_FIRE_TICKS)
+        from .mob_equipment import helmet_in_sun
+        if not helmet_in_sun(mob, server):
+            mob.fire_ticks = max(mob.fire_ticks, SUN_FIRE_TICKS)
 
 
 def in_sunlight(mob, server) -> bool:
@@ -97,7 +114,7 @@ async def burn(mob, server, damage_type: str = "minecraft:on_fire") -> None:
     """One second of fire, or water for an enderman: 1 damage"""
     from handlers.play.combat import _broadcast_entity_hurt, damage_mob
     before = mob.health + mob.absorption
-    killed = damage_mob(server, mob, 1.0)
+    killed = damage_mob(server, mob, 1.0, damage_type=damage_type)
     if killed or mob.health + mob.absorption < before:
         await _broadcast_entity_hurt(server, mob.entity_id, mob.x, mob.z, damage_type=damage_type, dead=killed)
 
@@ -111,6 +128,9 @@ def was_hurt(mob, server, attacker) -> None:
     elif getattr(mob, "mob_type", None) == "enderman":
         from .enderman import hurt
         hurt(mob, server, attacker)
+    elif getattr(mob, "mob_type", None) in SKELETONS:
+        from .skeleton import hurt
+        hurt(mob, attacker)
 
 
 def moon_brightness(server) -> float:
@@ -134,8 +154,17 @@ def local_difficulty(server) -> float:
     return {"easy": 1, "hard": 3}.get(name, 2) * (0.75 + time_part + moon_part)
 
 
+def special_multiplier(server) -> float:
+    """DifficultyInstance.getSpecialMultiplier"""
+    if not getattr(server, "config", None):
+        return 0.0
+    return max(0.0, min(1.0, (local_difficulty(server) - 2.0) / 2.0))
+
+
 async def after_hit(mob, player, server) -> None:
-    """Zombie, Husk .doHurtTarget and the arrows of Stray and Bogged, once the hit did damage."""
+    """Zombie, Husk .doHurtTarget and Fire Aspect of the held item, once the hit did damage."""
+    from .item_properties import get_enchantment_level
+    from .mob_equipment import MAIN, item
     from handlers.play.effects import apply_effects
     from .effects import EffectInstance
     kind = mob.mob_type
@@ -143,12 +172,9 @@ async def after_hit(mob, player, server) -> None:
         difficulty = local_difficulty(server)
         if _rng.random() < difficulty * 0.3:
             player.fire_ticks = max(getattr(player, "fire_ticks", 0), 40 * int(difficulty))
-    effect = None
-    if kind == "husk":
-        effect = ("hunger", 140 * int(local_difficulty(server)))
-    elif kind == "stray":
-        effect = ("slowness", 600)
-    elif kind == "bogged":
-        effect = ("poison", 100)
-    if effect is not None and effect[1] > 0:
-        await apply_effects(player, [EffectInstance(effect[0], 0, effect[1])])
+    fire_aspect = get_enchantment_level(item(mob, MAIN), "fire_aspect")
+    if fire_aspect > 0:
+        player.fire_ticks = max(getattr(player, "fire_ticks", 0), 80 * fire_aspect)
+    hunger = 140 * int(local_difficulty(server)) if kind == "husk" and item(mob, MAIN) is None else 0
+    if hunger > 0:
+        await apply_effects(player, [EffectInstance("hunger", 0, hunger)])

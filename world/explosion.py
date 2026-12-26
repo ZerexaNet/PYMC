@@ -224,7 +224,7 @@ async def explode(server, x: float, y: float, z: float, power: float = 4.0,
         if not getattr(entity, "alive", True):
             continue
         if entity.kind == "mob":
-            killed = damage_mob(server, entity, damage)
+            killed = damage_mob(server, entity, damage, damage_type="minecraft:explosion")
             await _broadcast_entity_hurt(server, entity.entity_id, entity.x, entity.z,
                                          damage_type="minecraft:explosion", dead=killed)
         elif entity.kind in ("item", "orb"):

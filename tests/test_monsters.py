@@ -7,12 +7,13 @@ import unittest
 from unittest import mock
 
 from handlers.play.entities import build_mob_data
-from world import monsters
+from world import mob_equipment, monsters
 from world.blocks import AIR, STONE
 from world.chunk_io import BLOCK_NAME_TO_DEFAULT_STATE
 from world.effects import EffectContainer
 from world.entities import MobEntity
 from world.entity_nbt import load_mob, save
+from world.inventory import ItemStack
 from world.loot import loot_tables
 from world.snbt import to_snbt
 from world.spawning import finalize_spawn
@@ -179,10 +180,12 @@ class FireTests(unittest.TestCase):
 
 class HitTests(unittest.TestCase):
 
-    def hit(self, kind, fire=0, **world):
+    def hit(self, kind, fire=0, held=None, **world):
         player = types.SimpleNamespace(effects=EffectContainer(), fire_ticks=0)
         mob = make(kind)
         mob.fire_ticks = fire
+        if held:
+            mob_equipment.set_item(mob, mob_equipment.MAIN, ItemStack("minecraft:" + held, 1))
         given = []
 
         async def apply(conn, instances):
@@ -195,8 +198,8 @@ class HitTests(unittest.TestCase):
         self.assertEqual(self.hit("husk")[0], [("hunger", 0, 140)])
         self.assertEqual(self.hit("husk", difficulty="hard")[0], [("hunger", 0, 280)])
         self.assertEqual(self.hit("husk", difficulty="easy")[0], [])        # 140 * int(0.75)
-        self.assertEqual(self.hit("stray")[0], [("slowness", 0, 600)])
-        self.assertEqual(self.hit("bogged")[0], [("poison", 0, 100)])
+        self.assertEqual(self.hit("husk", held="iron_shovel")[0], [])       # Husk.doHurtTarget: only its bare hand
+        self.assertEqual(self.hit("stray")[0], [])                          # its arrows do: test_arrows.py
         self.assertEqual(self.hit("zombie")[0], [])
 
     def test_a_burning_zombie_sets_fire(self):

@@ -12,7 +12,7 @@ import math
 import os
 import shutil
 
-from protocol.nbt import NbtIntArray, decode_nbt, encode_nbt
+from protocol.nbt import NbtByte, NbtIntArray, decode_nbt, encode_nbt
 
 from .entity_nbt import load_mob, save, uuid_from_nbt
 from .storage import AnvilRegion, LinearRegion
@@ -22,6 +22,13 @@ logger = logging.getLogger("PyMC.世界")
 UPDATE_INTERVAL = 20
 SPAWN_RADIUS = 2                # spawnChunkRadius: these chunks are always active
 DATA_VERSION = 3955
+
+
+def _give_bow(tag: dict) -> None:
+    """Skeletons saved before PyMC had equipment have no bow, but they shot arrows."""
+    if str(tag.get("id")) in ("minecraft:skeleton", "minecraft:stray", "minecraft:bogged") \
+            and tag.get("HandItems") == [{}, {}]:
+        tag["HandItems"] = [{"id": "minecraft:bow", "count": 1}, {}]
 
 
 class EntityStorage:
@@ -77,7 +84,11 @@ class EntityStorage:
         self._filled.add(chunk)
         try:
             root, _ = decode_nbt(bytes(data))
-            return [e for e in root.get("Entities", []) if isinstance(e, dict)]
+            entities = [e for e in root.get("Entities", []) if isinstance(e, dict)]
+            if "PymcEquipment" not in root:
+                for tag in entities:
+                    _give_bow(tag)
+            return entities
         except Exception as e:
             logger.error("Failed to read the entities of chunk %s: %s", chunk, e)
             self._unreadable.add(chunk)
@@ -92,7 +103,7 @@ class EntityStorage:
             region = self._regions[key] = self._class()
         index = (chunk[1] & 31) * 32 + (chunk[0] & 31)
         if entities:
-            data = encode_nbt({"DataVersion": DATA_VERSION, "Entities": entities,
+            data = encode_nbt({"DataVersion": DATA_VERSION, "PymcEquipment": NbtByte(1), "Entities": entities,
                                "Position": NbtIntArray(list(chunk))}, root_name="")
             self._filled.add(chunk)
         else:
