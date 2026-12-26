@@ -4,7 +4,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from . import animals
+from . import animals, monsters
 from .blocks import AIR, WATER, LAVA, FIRE, SOUL_FIRE, POWDER_SNOW, POWDER_SNOW_CAULDRON
 
 
@@ -101,6 +101,9 @@ MOB_PROFILES = {
         "xp": (5, 5),
     },
 }
+MOB_PROFILES["husk"] = MOB_PROFILES["zombie_villager"] = MOB_PROFILES["zombie"]
+MOB_PROFILES["stray"] = MOB_PROFILES["skeleton"]
+MOB_PROFILES["bogged"] = MOB_PROFILES["skeleton"] | {"health": 16.0, "attack_interval": 70}
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -266,7 +269,10 @@ class MobEntity(Entity):
         self.love_time = self.calm_down = self.eat_ticks = 0
         self.tempted = False
         self.egg_time = random.randrange(6000) + 6000
-        self.undead = mob_type in ("zombie", "skeleton")
+        self.undead = mob_type in monsters.UNDEAD
+        self.baby_zombie = False
+        self.fire_ticks = -1
+        self.speed_factor = 1.0                     # its speed compared with the profile's
         self._rng = random.Random((entity_id << 16) ^ int(x * 31) ^ int(z * 131))
         self.metadata = {
             "mob_type": mob_type,
@@ -275,6 +281,11 @@ class MobEntity(Entity):
             "max_health": self.max_health,
             "aggressive": False,
         }
+
+    @property
+    def baby(self) -> bool:
+        """LivingEntity.isBaby"""
+        return self.age < 0 or self.baby_zombie
 
     def set_health(self, health: float) -> None:
         """LivingEntity.setHealth"""
@@ -299,12 +310,15 @@ class MobEntity(Entity):
         self.profile = dict(base)
         if "speed" in base:                         # PyMC's own unit: scaled by the attribute
             name = "generic.movement_speed"
-            self.profile["speed"] = base["speed"] * values.value(name) / values.default(name)
+            self.speed_factor = values.value(name) / values.default(name) * (1.5 if self.baby_zombie else 1.0)
+            self.profile["speed"] = base["speed"] * self.speed_factor
         for key, name in (("follow_range", "generic.follow_range"), ("attack_damage", "generic.attack_damage")):
             if key in base and name in values.instances:
                 self.profile[key] = values.value(name)
-        if self.age < 0 and "height" in base:       # LivingEntity.getAgeScale
+        if self.baby and "height" in base:          # LivingEntity.getAgeScale
             self.profile["height"] = base["height"] * 0.5
+        if self.baby_zombie:                        # Zombie.getBaseExperienceReward
+            self.profile["xp"] = tuple(int(xp * 2.5) for xp in base["xp"])
 
     def tick(self, server, native_ai=None):
         if not self.tick_begin(server):
@@ -330,6 +344,8 @@ class MobEntity(Entity):
             return False
         if self.animal is not None:
             animals.tick(self, server)
+        if self.fire_ticks > 0 or self.mob_type in monsters.SUN_SENSITIVE:
+            monsters.tick(self, server)
         if not self.ai_enabled:
             return False
         if self.attack_cooldown > 0:
@@ -378,7 +394,7 @@ class MobEntity(Entity):
             self.vx = _clamp(dx / distance * speed, -0.16, 0.16)
             self.vz = _clamp(dz / distance * speed, -0.16, 0.16)
             self.yaw = math.degrees(math.atan2(-dx, dz))
-            if self.mob_type == "zombie":
+            if self.mob_type in monsters.ZOMBIES:
                 self.aggressive_ticks = min(20, self.aggressive_ticks + 1)
 
     def _tick_passive_ai(self, server):

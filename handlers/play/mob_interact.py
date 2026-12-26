@@ -138,11 +138,17 @@ def _egg_type(item_id: str) -> str | None:
 
 async def _spawn_child(conn, server, mob, hand: int, stack) -> bool:
     """SpawnEggItem.spawnOffspringFromSpawnEgg"""
-    if mob.animal is None or _egg_type(stack.item_id) != mob.mob_type:
+    from world.monsters import ZOMBIES, set_baby
+    zombie = mob.mob_type in ZOMBIES
+    if (mob.animal is None and not zombie) or _egg_type(stack.item_id) != mob.mob_type:
         return False
     from handlers.play.entities import broadcast_entity_spawn
-    child = animals.offspring(mob, mob, server)
-    server.entity_manager.add_entity(child)
+    if zombie:
+        child = server.entity_manager.create_mob(mob.x, mob.y, mob.z, mob.mob_type)
+        set_baby(child, True)
+    else:
+        child = animals.offspring(mob, mob, server)
+        server.entity_manager.add_entity(child)
     await broadcast_entity_spawn(server, child)
     await _consume(conn, server, hand)
     return True
@@ -159,11 +165,12 @@ async def use_spawn_egg(conn, server, hand: int, pos, face: int, state: int) -> 
         return True
     from handlers.play.entities import broadcast_entity_spawn
     from world.entities import _is_passable
+    from world.spawning import finalize_spawn
     from world.vibrations import post
     x, y, z = pos if _is_passable(state) else _beside(pos, face)
     mob = server.entity_manager.create_mob(x + 0.5, float(y), z + 0.5, kind)
     mob.yaw = _rng.random() * 360.0 - 180.0
-    animals.finalize_spawn(mob, _rng)
+    finalize_spawn(mob, _rng)
     await broadcast_entity_spawn(server, mob)
     await _consume(conn, server, hand)
     post(server, "entity_place", tuple(v + 0.5 for v in pos), conn)

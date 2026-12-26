@@ -1084,6 +1084,11 @@ class WorldStorage:
                 self._decoded.move_to_end(key)
             return entry
 
+    def decoded_chunks(self) -> set[tuple[int, int]]:
+        """The chunks that can be read without decoding them (which takes some milliseconds each)."""
+        with self._decoded_lock:
+            return set(self._decoded)
+
     def _decoded_cache_put(self, key, blocks, biomes):
         with self._decoded_lock:
             self._decoded[key] = (blocks, biomes)

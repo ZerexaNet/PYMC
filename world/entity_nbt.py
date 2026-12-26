@@ -2,7 +2,7 @@
 
 Entity.saveWithoutId and load, LivingEntity, Mob and the subclasses add their own fields. PyMC acts on the fields
 handled in ``save_mob`` and ``load_mob``; the ones in ``_KEPT`` are remembered and saved again, but do nothing yet
-(armor, baby zombies, ...). Like in vanilla, unknown fields are dropped.
+(armor, saddles, ...). Like in vanilla, unknown fields are dropped.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import uuid
 
 from protocol.nbt import NbtByte, NbtDouble, NbtFloat, NbtIntArray, NbtShort
 
+from .monsters import ZOMBIES, set_baby
 from .snbt import copy, is_number, number
 
 _DYES = ("white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple",
@@ -20,7 +21,7 @@ _DYES = ("white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "
 
 # key -> default. Fields whose default is None are only there when they were set.
 _KEPT_ALL = {
-    "FallDistance": NbtFloat(0.0), "Fire": NbtShort(-1), "Air": NbtShort(300), "PortalCooldown": 0,
+    "FallDistance": NbtFloat(0.0), "Air": NbtShort(300), "PortalCooldown": 0,
     "TicksFrozen": None, "HasVisualFire": None, "HurtByTimestamp": 0, "FallFlying": NbtByte(0),
     "Brain": {"memories": {}}, "CanPickUpLoot": NbtByte(0), "ArmorItems": [{}, {}, {}, {}],
     "ArmorDropChances": [NbtFloat(0.085)] * 4, "HandItems": [{}, {}], "HandDropChances": [NbtFloat(0.085)] * 2,
@@ -31,11 +32,16 @@ _KEPT = {
     "cow": {},
     "sheep": {},
     "chicken": {"IsChickenJockey": NbtByte(0)},
-    "zombie": {"IsBaby": NbtByte(0), "CanBreakDoors": NbtByte(0), "InWaterTime": -1, "DrownedConversionTime": -1},
+    "zombie": {"CanBreakDoors": NbtByte(0), "InWaterTime": -1, "DrownedConversionTime": -1},
     "skeleton": {"StrayConversionTime": -1},
     "creeper": {"powered": None, "Fuse": NbtShort(30), "ExplosionRadius": NbtByte(3), "ignited": NbtByte(0)},
     "spider": {},
+    "bogged": {"sheared": NbtByte(0)},
 }
+_KEPT["husk"] = _KEPT["zombie"]
+_KEPT["zombie_villager"] = _KEPT["zombie"] | {
+    "VillagerData": {"type": "minecraft:plains", "profession": "minecraft:none", "level": 1}, "Gossips": None,
+    "Offers": None, "ConversionTime": -1, "ConversionPlayer": None, "Xp": 0}
 _FLAGS = {"CustomNameVisible": "custom_name_visible", "Silent": "silent", "NoGravity": "no_gravity",
           "Glowing": "glowing"}
 
@@ -119,6 +125,7 @@ def save_mob(mob, tag: dict) -> dict:
         value = mob.kept_nbt.get(key, default)
         if value is not None:
             tag[key] = copy(value)
+    tag["Fire"] = NbtShort(max(-32768, min(32767, mob.fire_ticks)))
     tag["OnGround"] = _flag(mob.on_ground)
     tag["Invulnerable"] = _flag(mob.invulnerable)
     tag["UUID"] = uuid_to_nbt(mob.uuid_value)
@@ -145,6 +152,8 @@ def save_mob(mob, tag: dict) -> dict:
         tag.update(Age=mob.age, ForcedAge=mob.forced_age, InLove=mob.in_love)
         if mob.love_cause is not None:
             tag["LoveCause"] = uuid_to_nbt(mob.love_cause)
+    if mob.mob_type in ZOMBIES:
+        tag["IsBaby"] = _flag(mob.baby_zombie)
     if mob.mob_type == "chicken":
         tag["EggLayTime"] = mob.egg_time
     if mob.mob_type == "sheep":
@@ -162,6 +171,7 @@ def load_mob(mob, tag: dict) -> None:
     mob.x, mob.z = (max(-3.0000512e7, min(3.0000512e7, position[i])) for i in (0, 2))
     mob.y = max(-2.0e7, min(2.0e7, position[1]))
     mob.yaw, mob.pitch = rotation[0], max(-90.0, min(90.0, rotation[1]))
+    mob.fire_ticks = _as_type(tag.get("Fire"), 0)
     mob.on_ground = bool(number(tag.get("OnGround")))
     mob.invulnerable = bool(number(tag.get("Invulnerable")))
     wanted = uuid_from_nbt(tag.get("UUID"))
@@ -208,6 +218,8 @@ def load_mob(mob, tag: dict) -> None:
         set_age(mob, _as_type(tag.get("Age"), 0))
         mob.forced_age, mob.in_love = _as_type(tag.get("ForcedAge"), 0), _as_type(tag.get("InLove"), 0)
         mob.love_cause = uuid_from_nbt(tag.get("LoveCause"))
+    if mob.mob_type in ZOMBIES:
+        set_baby(mob, bool(number(tag.get("IsBaby"))))
     if mob.mob_type == "chicken" and is_number(tag.get("EggLayTime")):
         mob.egg_time = _as_type(tag["EggLayTime"], 0)
     if mob.mob_type == "sheep":

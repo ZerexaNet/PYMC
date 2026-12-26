@@ -1,47 +1,62 @@
 """Natural spawning and despawning: the light and ground rules and the cycle."""
 
+import math
+import random
 import types
 import unittest
+from collections import Counter
 
 from world import spawning as sp
-from world.blocks import AIR, GRASS_BLOCK, STONE, WATER
-
-
-def _passable(block_id):
-    from world.entities import _is_passable
-    return _is_passable(block_id)
+from world.blocks import AIR, GRASS_BLOCK, STONE
+from world.entities import MobEntity
+from world.chunk_io import BLOCK_NAME_TO_DEFAULT_STATE
 
 
 class RuleTests(unittest.TestCase):
 
-    def test_sky_darkness_by_time(self):
-        self.assertEqual(sp.sky_darkness(6000), 0)
-        self.assertEqual(sp.sky_darkness(18000), 11)
-        self.assertEqual(sp.sky_darkness(24000 + 18000), 11)     # the day wraps
+    def test_monsters_need_block_light_zero_and_little_sky_light(self):
+        def share(sky, block, darkness):
+            rng = random.Random(1)
+            return sum(sp.monster_light_ok(sky, block, darkness, rng) for _ in range(4000)) / 4000
+        self.assertEqual(share(0, 0, 0), 1.0)                       # a cave
+        self.assertEqual(share(0, 1, 0), 0.0)                       # next to a torch
+        self.assertEqual(share(15, 0, 0), 0.0)                      # a day in the open
+        self.assertAlmostEqual(share(15, 0, 11), 17 / 32 * 4 / 8, delta=0.03)      # a night in the open
 
-    def test_brightness_takes_the_larger(self):
-        self.assertEqual(sp.brightness(3, 15, 0), 15)
-        self.assertEqual(sp.brightness(3, 15, 11), 4)
-        self.assertEqual(sp.brightness(9, 2, 11), 9)
+    def test_ground(self):
+        ok = lambda ground, kind="zombie", feet=AIR, head=AIR: sp.can_spawn("hostile", kind, feet, head, ground)
+        self.assertTrue(ok(STONE))
+        self.assertFalse(ok(STONE, kind="pig"))
+        for name in ("glass", "oak_leaves", "bedrock", "glowstone", "stone_slab", "oak_fence", "air"):
+            self.assertFalse(ok(BLOCK_NAME_TO_DEFAULT_STATE["minecraft:" + name]), name)
+        self.assertFalse(ok(None))
+        for name in ("water", "rail", "redstone_wire", "stone_pressure_plate", "powder_snow", "stone"):
+            state = BLOCK_NAME_TO_DEFAULT_STATE["minecraft:" + name]
+            self.assertFalse(ok(STONE, feet=state), name)
+            self.assertFalse(ok(STONE, head=state), name)
+        self.assertTrue(ok(STONE, feet=BLOCK_NAME_TO_DEFAULT_STATE["minecraft:short_grass"]))
 
-    def test_hostile_needs_darkness(self):
-        ok = lambda light, mob="zombie": sp.can_spawn("hostile", mob, AIR, AIR, STONE, light, 0, 0, _passable)
-        self.assertTrue(ok(0))
-        self.assertTrue(ok(7))
-        self.assertFalse(ok(8))
-        self.assertFalse(ok(0, mob="pig"))
+    def test_animals_need_grass(self):
+        self.assertTrue(sp.can_spawn("passive", "pig", AIR, AIR, GRASS_BLOCK))
+        self.assertFalse(sp.can_spawn("passive", "pig", AIR, AIR, STONE))
 
-    def test_passive_needs_grass_and_light(self):
-        ok = lambda ground, raw: sp.can_spawn("passive", "pig", AIR, AIR, ground, 0, 12, 0, _passable) if raw is None \
-            else sp.can_spawn("passive", "pig", AIR, AIR, ground, 0, raw, 0, _passable)
-        self.assertTrue(ok(GRASS_BLOCK, 9))
-        self.assertFalse(ok(GRASS_BLOCK, 8))
-        self.assertFalse(ok(STONE, 15))
+    def test_biomes_have_their_own_mobs(self):
+        rng = random.Random(2)
 
-    def test_never_in_liquid_or_without_ground(self):
-        self.assertFalse(sp.can_spawn("hostile", "zombie", WATER, AIR, STONE, 0, 0, 0, _passable))
-        self.assertFalse(sp.can_spawn("hostile", "zombie", AIR, AIR, AIR, 0, 0, 0, _passable))
-        self.assertFalse(sp.can_spawn("hostile", "zombie", AIR, AIR, None, 0, 0, 0, _passable))
+        def kinds(category, biome):
+            return Counter(pick[0] for pick in (sp.pick_spawn(category, biome, rng) for _ in range(5000)) if pick)
+        desert = kinds("hostile", "minecraft:desert")
+        self.assertAlmostEqual(desert["husk"] / 5000, 80 / 515, delta=0.02)
+        self.assertGreater(desert["husk"], 3 * desert["zombie"])
+        self.assertNotIn("husk", kinds("hostile", "minecraft:plains"))
+        self.assertIn("stray", kinds("hostile", "minecraft:snowy_plains"))
+        self.assertIn("bogged", kinds("hostile", "minecraft:swamp"))
+        self.assertFalse(kinds("hostile", "minecraft:mushroom_fields"))
+        self.assertEqual(kinds("passive", None).keys(), {"sheep", "pig", "chicken", "cow", "horse", "donkey"})
+
+    def test_every_biome_has_an_entry(self):
+        from world.biomes import BIOME_NAME_TO_ID
+        self.assertEqual({"minecraft:" + name for name in sp._biome_table()}, set(BIOME_NAME_TO_ID))
 
 
 class FlatWorld:
@@ -74,8 +89,7 @@ class _Manager:
         return list(self.mobs) if kind == "mob" else []
 
     def create_mob(self, x, y, z, mob_type="pig"):
-        mob = types.SimpleNamespace(x=x, y=y, z=z, mob_type=mob_type, entity_id=len(self.created) + 1000,
-                                    profile={"category": "hostile" if mob_type in sp.HOSTILE else "passive"})
+        mob = MobEntity(len(self.created) + 1000, x, y, z, mob_type)
         self.created.append(mob)
         self.mobs.append(mob)
         return mob
@@ -134,6 +148,54 @@ class CycleTests(unittest.TestCase):
         self.run_cycles(server, cycles=200)
         self.assertLessEqual(len(server.entity_manager.created), sp.PASSIVE_CAP)
 
+    def test_the_cap_counts_the_area_not_the_players(self):
+        players = [types.SimpleNamespace(x=0.5 + i, y=64.0, z=0.5, gamemode="survival") for i in range(4)]
+        server = _server(world_time=6000, players=players)
+        self.run_cycles(server, cycles=200)
+        self.assertLessEqual(len(server.entity_manager.created), sp.PASSIVE_CAP)
+
+    def test_persistent_mobs_do_not_fill_the_cap(self):
+        server = _server(world_time=18000)
+        for _ in range(sp.HOSTILE_CAP):
+            server.entity_manager.create_mob(40.5, 64.0, 0.5, "zombie").persistent = True
+        self.run_cycles(server)
+        self.assertGreater(len(server.entity_manager.created), sp.HOSTILE_CAP)
+
+    def test_mobs_come_in_groups(self):
+        server = _server(world_time=6000)
+        groups = []
+        while len(groups) < 40:
+            before = len(server.entity_manager.created)
+            cycle = sp._Cycle(server, server.get_online_players(), sp._chunks_around(server.get_online_players()), 0, random.Random(len(groups) + before))
+            if cycle.attempt("passive", sp._Caps(server, server.get_online_players(), 289), 3, 0):
+                groups.append(server.entity_manager.created[before:])
+            server.entity_manager.mobs.clear()
+        self.assertTrue(any(len(group) > 1 for group in groups))
+        for group in groups:
+            self.assertLessEqual(len(group), sp.MAX_CLUSTER)
+            self.assertLessEqual(max(math.dist((a.x, a.z), (group[0].x, group[0].z)) for a in group), 60)
+
+    def test_monsters_spawn_in_a_cave_by_day(self):
+        server = _server(world_time=6000)
+        chunk = server.world_storage.chunk
+        for y in range(20 + 64, 24 + 64):
+            chunk[y] = [[AIR] * 16 for _ in range(16)]
+        server.get_block_at = lambda x, y, z: chunk[y + 64][z & 15][x & 15] if -64 <= y < 320 else None
+        server.config["spawn-animals"] = False
+        self.run_cycles(server, cycles=60)
+        created = server.entity_manager.created
+        self.assertTrue(created)
+        self.assertEqual({mob.y for mob in created}, {20})
+        self.assertNotIn("husk", {mob.mob_type for mob in created})
+
+    def test_not_near_the_world_spawn(self):
+        server = _server(world_time=6000)
+        server.spawn_position = (60, 64, 0)
+        self.run_cycles(server, cycles=200)
+        self.assertTrue(server.entity_manager.created)
+        for mob in server.entity_manager.created:
+            self.assertGreaterEqual(math.dist((mob.x, mob.y, mob.z), (60.5, 64.5, 0.5)), sp.MIN_DISTANCE - 1)
+
     def test_spawn_turned_off_by_config(self):
         server = _server(world_time=6000)
         server.config["spawn-animals"] = False
@@ -155,6 +217,15 @@ class DespawnTests(unittest.TestCase):
         self.assertIn(far.entity_id, manager.removed)
         for mob in (near, animal, persistent):
             self.assertNotIn(mob.entity_id, manager.removed)
+
+    def test_peaceful_removes_monsters(self):
+        server = _server(difficulty="peaceful")
+        manager = server.entity_manager
+        zombie, pig = (manager.create_mob(3.0, 64.0, 3.0, mob_type=kind) for kind in ("zombie", "pig"))
+        zombie.persistent = True
+        sp.run_despawning(server, sp.DESPAWN_INTERVAL)
+        self.assertEqual(manager.removed, [zombie.entity_id])
+        self.assertIn(pig, manager.mobs)
 
     def test_hostile_beyond_32_may_go_but_not_always(self):
         import random as _random

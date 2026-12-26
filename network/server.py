@@ -1578,7 +1578,11 @@ class MinecraftServer:
                     damage = float(profile.get("attack_damage", 2.0))
                     mob_name = entity.metadata.get("mob_type", "生物")
                     reason = f"{mob_name}的箭" if is_ranged else mob_name
+                    before = player.health + getattr(player, "absorption", 0.0)
                     await _damage_player(player, damage, reason, self)
+                    if 0 < player.health and player.health + getattr(player, "absorption", 0.0) < before:
+                        from world.monsters import after_hit
+                        await after_hit(entity, player, self)
                     if player.health <= 0:
                         from world.advancement_triggers import fire
                         fire(player, "entity_killed_player", self, entity=entity)

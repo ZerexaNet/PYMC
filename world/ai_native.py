@@ -33,6 +33,10 @@ MOB_TYPE_IDS = {
     "creeper": 5,
     "spider": 6,
     "chicken": 0,           # same stroll as a pig
+    "husk": 3,
+    "zombie_villager": 3,
+    "stray": 4,
+    "bogged": 4,
 }
 
 
@@ -357,6 +361,11 @@ class NativeMobAiEngine:
             mob.target_username = players[target_player_index].username
         elif mob.profile.get("category") == "hostile":
             mob.target_username = None
+        # the binary has one speed per kind: apply the mob's own (movement_speed, baby zombies) while it walks
+        factor = getattr(mob, "speed_factor", 1.0)
+        if factor != 1.0 and (out_has_target or (mob.profile.get("category") == "hostile" and target_player_index >= 0)):
+            mob.vx *= factor
+            mob.vz *= factor
         return True
 
     def shutdown(self):
