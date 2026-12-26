@@ -4,7 +4,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from . import animals, monsters
+from . import animals, enderman, monsters, slime
 from .blocks import AIR, WATER, LAVA, FIRE, SOUL_FIRE, POWDER_SNOW, POWDER_SNOW_CAULDRON
 
 
@@ -101,9 +101,19 @@ MOB_PROFILES = {
         "xp": (5, 5),
     },
 }
+MOB_PROFILES["slime"] = {                          # the size changes most of it: slime.profile
+    "category": "hostile", "health": 20.0, "follow_range": 16.0, "attack_damage": 1.0, "attack_range": 0.0,
+    "attack_interval": 10, "height": 0.52, "drops": [("minecraft:slime_ball", 0, 2)], "xp": (1, 1)}
+MOB_PROFILES["enderman"] = {
+    "category": "hostile", "health": 40.0, "speed": 0.098, "follow_range": 64.0, "attack_damage": 7.0,
+    "attack_range": 1.7, "attack_interval": 20, "height": 2.9, "wander_interval": 120, "neutral": True,
+    "drops": [("minecraft:ender_pearl", 0, 1)], "xp": (5, 5)}
 MOB_PROFILES["husk"] = MOB_PROFILES["zombie_villager"] = MOB_PROFILES["zombie"]
 MOB_PROFILES["stray"] = MOB_PROFILES["skeleton"]
 MOB_PROFILES["bogged"] = MOB_PROFILES["skeleton"] | {"health": 16.0, "attack_interval": 70}
+
+
+_OWN_AI = {"slime": slime.goals, "enderman": enderman.goals}
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -272,6 +282,11 @@ class MobEntity(Entity):
         self.undead = mob_type in monsters.UNDEAD
         self.baby_zombie = False
         self.fire_ticks = -1
+        self.panic_ticks, self.panic_to = 0, None   # animals: x, z and the ticks it may take
+        self.size, self.jump_delay, self.airborne = 1, 0, False         # slimes
+        self.creepy = self.stared = False           # endermen
+        self.stared_at: str | None = None
+        self.stare_ticks = self.far_ticks = self.target_since = 0
         self.speed_factor = 1.0                     # its speed compared with the profile's
         self._rng = random.Random((entity_id << 16) ^ int(x * 31) ^ int(z * 131))
         self.metadata = {
@@ -319,6 +334,8 @@ class MobEntity(Entity):
             self.profile["height"] = base["height"] * 0.5
         if self.baby_zombie:                        # Zombie.getBaseExperienceReward
             self.profile["xp"] = tuple(int(xp * 2.5) for xp in base["xp"])
+        if self.mob_type == "slime":
+            self.profile.update(slime.profile(self))
 
     def tick(self, server, native_ai=None):
         if not self.tick_begin(server):
@@ -328,6 +345,8 @@ class MobEntity(Entity):
 
     def tick_goals(self, server) -> bool:
         """Breeding, tempting, ...: True when one of them moved the mob and no other AI may run."""
+        if self.mob_type in _OWN_AI:
+            return _OWN_AI[self.mob_type](self, server)
         return self.animal is not None and animals.goals(self, server)
 
     def tick_begin(self, server) -> bool:
@@ -465,6 +484,13 @@ class MobEntity(Entity):
         self.pitch = _clamp(-math.degrees(math.atan2(dy, horizontal)), -90.0, 90.0)
 
     def _can_occupy(self, server, x: float, y: float, z: float) -> bool:
+        width = self.profile.get("width", 0.0)
+        if width > 1.0:                             # wide slimes: the whole box
+            half, top = width / 2 - 0.01, y + float(self.profile["height"]) - 0.05
+            return all(_is_passable(server.get_block_at(bx, by, bz))
+                       for bx in range(math.floor(x - half), math.floor(x + half) + 1)
+                       for bz in range(math.floor(z - half), math.floor(z + half) + 1)
+                       for by in range(math.floor(y), math.floor(top) + 1))
         block_x = math.floor(x)
         block_z = math.floor(z)
         foot_y = math.floor(y)

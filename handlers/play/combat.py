@@ -273,9 +273,11 @@ def damage_mob(server, entity, amount: float, source=None) -> bool:
     entity.health = max(0.0, entity.health - (float(amount) - absorbed))
     entity.metadata["health"] = entity.health
     entity.in_love = 0                              # Animal.actuallyHurt
+    from world.monsters import was_hurt
     from world.vibrations import post
     post(server, "entity_damage", (entity.x, entity.y, entity.z), entity)
     if entity.health > 0:
+        was_hurt(entity, server, source if hasattr(source, "inventory_obj") else None)
         return False
     post(server, "entity_die", (entity.x, entity.y, entity.z), entity)
 
@@ -296,7 +298,8 @@ def damage_mob(server, entity, amount: float, source=None) -> bool:
             held = killer.inventory_obj.get_held_item_from_slot(killer.selected_hotbar_slot)
             tool = None if held is None or held.is_empty else held
         ctx = LootContext(tool=tool, killed_by_player=killer is not None,
-                          on_fire=getattr(entity, "fire_ticks", 0) > 0)
+                          on_fire=getattr(entity, "fire_ticks", 0) > 0,
+                          slime_size=getattr(entity, "size", None))
         if table == "entities/sheep" and not getattr(entity, "sheared", False):
             # a sheep's colour table (wool) includes the base sheep table (mutton)
             table = f"entities/sheep/{getattr(entity, 'color', 'white')}"
@@ -318,6 +321,9 @@ def damage_mob(server, entity, amount: float, source=None) -> bool:
             entity.x, entity.y + 0.3, entity.z, xp)
 
     server.entity_manager.remove_entity(entity.entity_id)
+    if getattr(entity, "mob_type", None) == "slime":
+        from world.slime import split
+        split(entity, server)
     logger.debug(
         f"生物 {entity.metadata.get('mob_type', '?')} (id={entity.entity_id}) "
         f"被击杀, 掉落已生成"

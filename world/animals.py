@@ -141,13 +141,49 @@ def _announce(server, entity) -> None:
 
 def goals(mob, server) -> bool:
     """The goals above the random stroll, by priority. True: one of them moved the mob in this tick."""
-    active = ((mob.in_love > 0 and _breed(mob, server)) or _tempt(mob, server)
+    active = (((mob.panic_ticks or mob.panic_to) and _panic(mob, server))
+              or (mob.in_love > 0 and _breed(mob, server)) or _tempt(mob, server)
               or (mob.age < 0 and _follow_parent(mob, server))
               or (mob.mob_type == "sheep" and _eat_grass(mob, server)))
     if active:
         mob.target_x = mob.target_y = mob.target_z = None           # the stroll starts anew afterwards
         mob.look_time = 0
-    return active
+    return bool(active)
+
+
+PANIC_SPEED = {"pig": 1.25, "cow": 2.0, "sheep": 1.25, "chicken": 1.4}
+
+
+def _panic(mob, server) -> bool:
+    """PanicGoal: run to random places within 5 blocks for as long as the last damage is remembered"""
+    if mob.panic_ticks > 0:
+        mob.panic_ticks -= 1
+    if mob.panic_to is None and mob.panic_ticks <= 0:
+        return False
+    if not mob.on_ground:                           # keeps the knockback
+        return True
+    if mob.panic_to is not None:
+        x, z, left = mob.panic_to
+        dx, dz = x - mob.x, z - mob.z
+        if left <= 0 or math.hypot(dx, dz) < 0.7 or mob.vx * dx + mob.vz * dz < 0.0:       # there, or bounced off
+            mob.panic_to = None
+            if mob.panic_ticks <= 0:
+                return False
+        else:
+            mob.panic_to = x, z, left - 1
+    if mob.panic_to is None:
+        for _ in range(10):                         # DefaultRandomPos.getPos(mob, 5, 4)
+            x, z = mob.x + _rng.randint(-5, 5), mob.z + _rng.randint(-5, 5)
+            if math.hypot(x - mob.x, z - mob.z) >= 1.0 and mob._can_occupy(server, x, mob.y, z):
+                mob.panic_to = x, z, 60
+                break
+        else:
+            return False
+    dx, dz = mob.panic_to[0] - mob.x, mob.panic_to[1] - mob.z
+    speed = float(mob.profile.get("speed", 0.05)) * PANIC_SPEED.get(mob.mob_type, 1.25) / math.hypot(dx, dz)
+    mob.vx, mob.vz = dx * speed, dz * speed
+    mob.yaw = math.degrees(math.atan2(-dx, dz))
+    return True
 
 
 def _walk_to(mob, target, factor: float, stop_squared: float) -> None:
@@ -339,7 +375,10 @@ async def run_events(server) -> None:
         elif kind == "burn":
             if mob.alive and mob.health > 0:
                 from .monsters import burn
-                await burn(mob, server)
+                await burn(mob, server, *values)
+        elif kind == "moved":
+            from handlers.play.entities import broadcast_teleport
+            await broadcast_teleport(server, mob)
         elif mob.alive and mob.health > 0:
             await _eat(mob, server)
 

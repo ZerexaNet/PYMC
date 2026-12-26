@@ -27,10 +27,11 @@ import random
 from functools import cache
 from pathlib import Path
 
-from . import animals, monsters
+from . import animals, monsters, slime
 from .blocks import AIR, GRASS_BLOCK
 
-HOSTILE = ("zombie", "skeleton", "creeper", "spider", "husk", "stray", "bogged", "zombie_villager")
+HOSTILE = ("zombie", "skeleton", "creeper", "spider", "husk", "stray", "bogged", "zombie_villager", "slime",
+           "enderman")
 PASSIVE = ("pig", "cow", "sheep", "chicken")
 CATEGORIES = {"hostile": "monster", "passive": "creature"}
 
@@ -130,10 +131,11 @@ def can_spawn(category: str, mob_type: str, feet: int | None, head: int | None, 
 
 
 def _fits(server, x: int, y: int, z: int, mob_type: str) -> bool:
-    """Level.noCollision for the wide mobs; the others fit when the block and the one above are free."""
-    if mob_type != "spider":
-        return True
-    return all(_passable(server.get_block_at(x + dx, y, z + dz)) for dx in (-1, 0, 1) for dz in (-1, 0, 1))
+    """Level.noCollision for the big mobs; the others fit when the block and the one above are free."""
+    side, height = {"spider": (1, 1), "slime": (1, 3), "enderman": (0, 3)}.get(mob_type, (0, 0))
+    around = range(-side, side + 1)
+    return all(_passable(server.get_block_at(x + dx, y + dy, z + dz))
+               for dy in range(height) for dx in around for dz in around)
 
 
 # ------------------------------------------------------------ light of a chunk
@@ -229,6 +231,7 @@ class _Cycle:
         self.server, self.players, self.chunks, self.stamp, self.rng = server, players, chunks, stamp, rng
         rain, thunder = _weather(server)
         self.darkness = 10 if thunder else sky_darken(int(getattr(server, "world_time", 0)), rain, thunder)
+        self.moon = monsters.moon_brightness(server)
         self.world_spawn = getattr(server, "spawn_position", None)
 
     def far_enough(self, x: float, y: float, z: float) -> bool:
@@ -243,9 +246,13 @@ class _Cycle:
         light = _light_at(self.server, x, y, z, self.stamp)
         if light is None:
             return False
+        from .advancement_triggers import biome_at
         block_light, sky_light = light
         if category == "passive":                   # Animal.isBrightEnoughToSpawn
             return max(block_light, sky_light) > 8
+        if mob_type == "slime":
+            return slime.may_spawn(int(getattr(self.server, "seed", 0)), biome_at(self.server, x, y, z), x, y, z,
+                                   max(block_light, sky_light - self.darkness), self.moon, self.rng)
         if mob_type == "husk" or mob_type == "stray":
             if not monsters.sees_sky(self.server, x, y, z):
                 return False

@@ -14,6 +14,7 @@ import uuid
 from protocol.nbt import NbtByte, NbtDouble, NbtFloat, NbtIntArray, NbtShort
 
 from .monsters import ZOMBIES, set_baby
+from .slime import set_size
 from .snbt import copy, is_number, number
 
 _DYES = ("white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple",
@@ -38,6 +39,8 @@ _KEPT = {
     "spider": {},
     "bogged": {"sheared": NbtByte(0)},
 }
+_KEPT["slime"] = {"wasOnGround": NbtByte(0)}
+_KEPT["enderman"] = {"carriedBlockState": None, "AngerTime": 0, "AngryAt": None}
 _KEPT["husk"] = _KEPT["zombie"]
 _KEPT["zombie_villager"] = _KEPT["zombie"] | {
     "VillagerData": {"type": "minecraft:plains", "profession": "minecraft:none", "level": 1}, "Gossips": None,
@@ -154,6 +157,8 @@ def save_mob(mob, tag: dict) -> dict:
             tag["LoveCause"] = uuid_to_nbt(mob.love_cause)
     if mob.mob_type in ZOMBIES:
         tag["IsBaby"] = _flag(mob.baby_zombie)
+    if mob.mob_type == "slime":
+        tag["Size"] = mob.size - 1
     if mob.mob_type == "chicken":
         tag["EggLayTime"] = mob.egg_time
     if mob.mob_type == "sheep":
@@ -192,6 +197,9 @@ def load_mob(mob, tag: dict) -> None:
             mob.kept_nbt[key] = _as_type(value, default)
         else:
             mob.kept_nbt[key] = copy(value)
+
+    if mob.mob_type == "slime":
+        set_size(mob, _as_type(tag.get("Size"), 0) + 1, False)
 
     # LivingEntity: the attributes first, they limit the health
     if isinstance(tag.get("attributes"), list):

@@ -36,6 +36,7 @@ class LootContext:
     killed_by_player: bool = False
     on_fire: bool = False                  # the killed entity was burning
     is_baby: bool = False
+    slime_size: int | None = None
     rng: random.Random = field(default_factory=lambda: _RNG)
 
 
@@ -217,8 +218,12 @@ class LootTables:
                 return False
             if "is_baby" in flags and bool(flags["is_baby"]) != ctx.is_baby:
                 return False
+            kind_specific = predicate.get("type_specific")
+            if kind_specific is not None and (kind_specific.get("type") != "minecraft:slime"
+                                              or kind_specific.get("size") != ctx.slime_size):
+                return False
             # other entity predicates (type checks of the killer, equipment, ...) are not modelled
-            return not (set(predicate) - {"flags"})
+            return not (set(predicate) - {"flags", "type_specific"})
         if kind in ("minecraft:damage_source_properties", "minecraft:location_check",
                     "minecraft:weather_check", "minecraft:value_check", "minecraft:time_check"):
             return False
