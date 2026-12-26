@@ -26,6 +26,9 @@ def set_baby(mob, baby: bool) -> None:
 def finalize_spawn(mob, rng, group: dict) -> None:
     """Zombie.finalizeSpawn: the first zombie decides whether the whole group are babies. Without chicken
     jockeys, equipment and the random bonuses."""
+    if mob.mob_type == "slime":
+        from .slime import set_size
+        set_size(mob, 1 << rng.randrange(3), True)
     if mob.mob_type in ZOMBIES:
         if group.setdefault("baby_zombies", rng.random() < BABY_CHANCE):
             set_baby(mob, True)
@@ -69,12 +72,12 @@ def tick(mob, server) -> None:
             if mob.fire_ticks % 20 == 0:
                 server.entity_manager.mob_events.append(("burn", mob))
             mob.fire_ticks -= 1
-    if mob.mob_type in SUN_SENSITIVE and _sun_burns(mob, server):
+    if mob.mob_type in SUN_SENSITIVE and in_sunlight(mob, server) and not is_wet(mob, server):
         mob.fire_ticks = max(mob.fire_ticks, SUN_FIRE_TICKS)
 
 
-def _sun_burns(mob, server) -> bool:
-    """Mob.isSunBurnTick"""
+def in_sunlight(mob, server) -> bool:
+    """The daylight part of Mob.isSunBurnTick and EnderMan.customServerAiStep: true in some of the ticks in the sun"""
     roll = _rng.random() * 30.0
     if roll >= 1.2:                                 # full brightness: the cheap test first
         return False
@@ -87,19 +90,34 @@ def _sun_burns(mob, server) -> bool:
     if brightness <= 0.5 or roll >= (brightness - 0.4) * 2.0:
         return False
     eye = math.floor(mob.y + mob.profile.get("height", 1.8) * 0.9)
-    return sees_sky(server, math.floor(mob.x), eye, math.floor(mob.z)) and not is_wet(mob, server)
+    return sees_sky(server, math.floor(mob.x), eye, math.floor(mob.z))
 
 
-async def burn(mob, server) -> None:
-    """One second of fire: 1 damage"""
+async def burn(mob, server, damage_type: str = "minecraft:on_fire") -> None:
+    """One second of fire, or water for an enderman: 1 damage"""
     from handlers.play.combat import _broadcast_entity_hurt, damage_mob
     before = mob.health + mob.absorption
     killed = damage_mob(server, mob, 1.0)
     if killed or mob.health + mob.absorption < before:
-        await _broadcast_entity_hurt(server, mob.entity_id, mob.x, mob.z, damage_type="minecraft:on_fire", dead=killed)
+        await _broadcast_entity_hurt(server, mob.entity_id, mob.x, mob.z, damage_type=damage_type, dead=killed)
 
 
 # ---------------------------------------------------------------- hits
+
+def was_hurt(mob, server, attacker) -> None:
+    """What a mob does when it lost health and lives. ``attacker``: a player or None."""
+    if getattr(mob, "animal", None) is not None:
+        mob.panic_ticks = 40                        # LivingEntity.getLastDamageSource forgets it after 40 ticks
+    elif getattr(mob, "mob_type", None) == "enderman":
+        from .enderman import hurt
+        hurt(mob, server, attacker)
+
+
+def moon_brightness(server) -> float:
+    """LevelTimeAccess.getMoonBrightness"""
+    from .daylight_detector import _day_time
+    return (1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75)[_day_time(server) // 24000 % 8]
+
 
 def local_difficulty(server) -> float:
     """DifficultyInstance.getEffectiveDifficulty. PyMC does not count how long a chunk was inhabited, so that
@@ -110,8 +128,7 @@ def local_difficulty(server) -> float:
     from .daylight_detector import _day_time
     days = _day_time(server)
     time_part = max(0.0, min(1.0, (days - 72000) / 1440000.0)) * 0.25
-    moon = (1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75)[days // 24000 % 8]
-    moon_part = max(0.0, min(time_part, moon * 0.25))
+    moon_part = max(0.0, min(time_part, moon_brightness(server) * 0.25))
     if name == "easy":
         moon_part *= 0.5
     return {"easy": 1, "hard": 3}.get(name, 2) * (0.75 + time_part + moon_part)

@@ -1202,9 +1202,10 @@ class MinecraftServer:
         # 基础玩家生存规则
         await self._tick_players(tick_count)
         self.entity_manager.tick()
-        from handlers.play.entities import sync_minecarts, sync_mob_state
+        from handlers.play.entities import sync_jumping_slimes, sync_minecarts, sync_mob_state
         from world.entity_storage import UPDATE_INTERVAL
         await sync_minecarts(self)
+        await sync_jumping_slimes(self, tick_count)
         await self._process_world_effects()
         from world.animals import run_events
         await run_events(self)
@@ -1570,6 +1571,8 @@ class MinecraftServer:
                 is_ranged = bool(profile.get("ranged", False))
                 for player in players:
                     if player.gamemode in {"creative", "spectator"}:
+                        continue
+                    if profile.get("neutral") and player.username != entity.target_username:
                         continue
                     attack_range = float(profile.get("attack_range", 1.7))
                     if entity.distance_squared_to(player.x, player.y, player.z) > attack_range * attack_range:

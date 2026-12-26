@@ -133,7 +133,7 @@ async def _send_generic_entity_spawn(conn: Connection, entity):
 
 def build_mob_data(mob) -> bytes:
     """Set Entity Data: Entity 0 and 2-5, LivingEntity 9 (health, 1.0 for the client until it is told),
-    AgeableMob and Zombie 16 (baby), Sheep 17."""
+    AgeableMob and Zombie 16 (baby), Slime 16, EnderMan 17-18, Sheep 17."""
     from protocol.data_types import write_float
     from protocol.text import component_to_nbt
     from world.entity_nbt import _DYES, name_component
@@ -149,6 +149,11 @@ def build_mob_data(mob) -> bytes:
     out += write_ubyte(9) + write_varint(3) + write_float(mob.health)
     if mob.animal is not None or mob.mob_type in ZOMBIES:
         out += write_ubyte(16) + write_varint(8) + write_boolean(mob.baby)
+    if mob.mob_type == "slime":
+        out += write_ubyte(16) + write_varint(1) + write_varint(mob.size)
+    if mob.mob_type == "enderman":                  # 16 is the block it carries
+        out += write_ubyte(17) + write_varint(8) + write_boolean(mob.creepy)
+        out += write_ubyte(18) + write_varint(8) + write_boolean(mob.stared)
     if mob.mob_type == "sheep":
         out += write_ubyte(17) + write_varint(0) + write_ubyte(_DYES.index(mob.color) | (0x10 if mob.sheared else 0))
     return bytes(out + write_ubyte(0xFF))
@@ -168,7 +173,7 @@ async def sync_mob_state(server):
     players = None
     for mob in server.entity_manager.of_kind("mob"):
         state = (mob.health, mob.custom_name, mob.custom_name_visible, mob.silent, mob.no_gravity, mob.glowing,
-                 mob.sheared, mob.color, mob.baby, mob.fire_ticks > 0, mob.attributes_version)
+                 mob.sheared, mob.color, mob.baby, mob.fire_ticks > 0, mob.size, mob.creepy, mob.stared, mob.attributes_version)
         if state == getattr(mob, "_sent_state", None):
             continue
         mob._sent_state = state
@@ -206,6 +211,21 @@ def build_remove_entities(entity_ids: list[int]) -> bytes:
     for eid in entity_ids:
         payload.extend(write_varint(eid))
     return bytes(payload)
+
+
+async def broadcast_teleport(server, entity):
+    """Tell the watchers at once where an entity is, not with the next regular update."""
+    for conn in server.get_online_players():
+        if entity.entity_id in conn.tracked_entities:
+            await _send_entity_teleport(conn, entity)
+
+
+async def sync_jumping_slimes(server, tick_count: int):
+    """A jump is about as long as the pause between two regular updates: send slimes in the air every 3 ticks."""
+    if tick_count % 3 == 0:
+        for mob in server.entity_manager.of_kind("mob"):
+            if mob.mob_type == "slime" and mob.airborne:
+                await broadcast_teleport(server, mob)
 
 
 async def _send_entity_remove(conn: Connection, entity_ids: list[int]):
