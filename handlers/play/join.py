@@ -586,6 +586,8 @@ def resolve_damage_source(conn: Connection, reason: str):
         damage_type, key = DAMAGE_SOURCES[reason]
         return damage_type, translate(key, victim)
     if reason.startswith("player:"):
+        if reason.endswith("的箭"):
+            return "minecraft:arrow", translate("death.attack.arrow", victim, {"text": reason[7:-2]})
         return "minecraft:player_attack", translate(
             "death.attack.player", victim, {"text": reason[7:]})
     ranged = reason.endswith("的箭")
@@ -668,6 +670,7 @@ async def _damage_player(conn: Connection, amount: float, reason: str, server):
         inventory = getattr(conn, "inventory_obj", None)
         armor_items = list(inventory.slots[36:40]) if inventory is not None else []
         from_mob = (reason not in DAMAGE_SOURCES and not reason.startswith("player:")
+                    and reason != "arrow的箭"            # out of a dispenser
                     and damage_type in ("minecraft:mob_attack", "minecraft:arrow"))
         difficulty = str(server.config.get("difficulty", "normal")).lower()
         amount = final_player_damage(amount, reason, armor_items, difficulty, from_mob,

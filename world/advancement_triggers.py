@@ -116,7 +116,8 @@ def _entity_is(ctx, entity, predicate: dict) -> bool:
         return all(_item_is(_armor(entity, slot), item) for slot, item in wanted.items())
 
     def kind(wanted) -> bool:
-        name = "player" if hasattr(entity, "inventory_obj") else getattr(entity, "mob_type", None) or entity.kind
+        name = "player" if hasattr(entity, "inventory_obj") else (
+            getattr(entity, "mob_type", None) or getattr(entity, "variant", None) or entity.kind)
         return "minecraft:" + _short(name) in wanted
     point = (entity.x, entity.y, entity.z)
     return _check(predicate, {
@@ -162,10 +163,27 @@ def _item(ctx, c) -> bool:
     return "item" not in c or _item_is(ctx.item, c["item"])
 
 
+def _damage_is(ctx, predicate: dict) -> bool:
+    """DamageSourcePredicate: ``damage`` is the damage type, ``direct`` what hit"""
+    from .food import damage_tag
+    return _check(predicate, {
+        "tags": lambda tags: all(("minecraft:" + ctx.damage in damage_tag(_short(t["id"]))) == t["expected"] for t in tags),
+        "direct_entity": lambda wanted: ctx.direct is not None and _entity_is(ctx, ctx.direct, wanted)})
+
+
 def _entity(ctx, c) -> bool:
-    if "killing_blow" in c:
-        raise Unsupported("killing_blow")           # projectiles
-    return "entity" not in c or _holds(ctx, c["entity"], ctx.entity)
+    return ("entity" not in c or _holds(ctx, c["entity"], ctx.entity)) and (
+        "killing_blow" not in c or _damage_is(ctx, c["killing_blow"]))
+
+
+def _hurt_entity(ctx, c) -> bool:
+    damage = c.get("damage", {})
+    return _entity(ctx, c) and _check(damage, {"type": lambda wanted: _damage_is(ctx, wanted)})
+
+
+def _target(ctx, c) -> bool:
+    return (_in_range(c.get("signal_strength", {}), ctx.strength)
+            and ("projectile" not in c or _holds(ctx, c["projectile"], ctx.entity)))
 
 
 def _location(ctx, c) -> bool:
@@ -205,6 +223,8 @@ _MATCHERS = {
     "location": _always,                            # only the player condition
     "player_killed_entity": _entity,
     "entity_killed_player": _entity,
+    "player_hurt_entity": _hurt_entity,
+    "target_hit": _target,
     "consume_item": _item,
     "placed_block": _location,
     "item_used_on_block": _location,
@@ -236,13 +256,14 @@ def _criteria(trigger: str) -> list:
 def fire(conn, trigger: str, server=None, **values) -> None:
     """SimpleCriterionTrigger.trigger. Safe in synchronous game code; the client is told on the next tick.
 
-    Values: item (ItemStack), entity, pos (block), stacks, level, recipe, effects, start (point), partner and child."""
+    Values: item (ItemStack), entity, pos (block), stacks, level, recipe, effects, start (point), partner and child,
+    damage (damage type), direct (the entity that hit), strength."""
     progress = getattr(conn, "advancement_progress", None)
     if progress is None or getattr(conn, "gamemode", "") == "spectator":
         return
     from .advancements import award, is_done
     ctx = SimpleNamespace(conn=conn, server=server or getattr(conn, "server", None), biomes={},
-                          **{"item": None, "entity": None, "pos": None} | values)
+                          **{"item": None, "entity": None, "pos": None, "damage": "", "direct": None} | values)
     matcher = _MATCHERS[trigger]
     for entry in tuple(_criteria(trigger)):
         adv, criterion, conditions = entry

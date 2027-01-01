@@ -2,7 +2,7 @@
 
 Entity.saveWithoutId and load, LivingEntity, Mob and the subclasses add their own fields. PyMC acts on the fields
 handled in ``save_mob`` and ``load_mob``; the ones in ``_KEPT`` are remembered and saved again, but do nothing yet
-(armor, saddles, ...). Like in vanilla, unknown fields are dropped.
+(saddles, ...). Like in vanilla, unknown fields are dropped.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import uuid
 
 from protocol.nbt import NbtByte, NbtDouble, NbtFloat, NbtIntArray, NbtShort
 
+from . import mob_equipment
 from .monsters import ZOMBIES, set_baby
 from .slime import set_size
 from .snbt import copy, is_number, number
@@ -24,8 +25,7 @@ _DYES = ("white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "
 _KEPT_ALL = {
     "FallDistance": NbtFloat(0.0), "Air": NbtShort(300), "PortalCooldown": 0,
     "TicksFrozen": None, "HasVisualFire": None, "HurtByTimestamp": 0, "FallFlying": NbtByte(0),
-    "Brain": {"memories": {}}, "CanPickUpLoot": NbtByte(0), "ArmorItems": [{}, {}, {}, {}],
-    "ArmorDropChances": [NbtFloat(0.085)] * 4, "HandItems": [{}, {}], "HandDropChances": [NbtFloat(0.085)] * 2,
+    "Brain": {"memories": {}}, "CanPickUpLoot": NbtByte(0),
     "body_armor_item": None, "body_armor_drop_chance": None, "leash": None, "LeftHanded": NbtByte(0),
     "DeathLootTable": None, "DeathLootTableSeed": None}
 _KEPT = {
@@ -96,6 +96,19 @@ def save(entity) -> dict:
         stack = entity.item_stack()
         tag.update(Health=NbtShort(5), Age=NbtShort(min(32767, entity.age_ticks)),
                    PickupDelay=NbtShort(entity.pickup_delay), Item={"id": stack.item_id, "count": stack.count})
+    elif entity.kind == "arrow":
+        tag.update(life=NbtShort(entity.life), shake=NbtByte(entity.shake), inGround=_flag(entity.in_ground),
+                   pickup=NbtByte(entity.pickup), damage=NbtDouble(entity.base_damage), crit=_flag(entity.critical),
+                   PierceLevel=NbtByte(0), SoundEvent="minecraft:entity.arrow.hit",
+                   Fire=NbtShort(entity.fire_ticks), HasBeenShot=_flag(entity.shot),
+                   item=mob_equipment.item_to_nbt(entity.item))
+        if entity.weapon is not None:
+            tag["weapon"] = mob_equipment.item_to_nbt(entity.weapon)
+        if entity.left_owner:
+            tag["LeftOwner"] = _flag(True)
+        owner = getattr(entity.owner, "uuid_value", None) or getattr(entity.owner, "uuid", None)
+        if owner is not None:
+            tag["Owner"] = uuid_to_nbt(uuid.UUID(str(owner)))
     elif entity.kind == "tnt":
         tag["fuse"] = NbtShort(int(entity.metadata.get("fuse", 80)))
     elif entity.kind == "orb":
@@ -128,6 +141,7 @@ def save_mob(mob, tag: dict) -> dict:
         value = mob.kept_nbt.get(key, default)
         if value is not None:
             tag[key] = copy(value)
+    mob_equipment.save(mob, tag)
     tag["Fire"] = NbtShort(max(-32768, min(32767, mob.fire_ticks)))
     tag["OnGround"] = _flag(mob.on_ground)
     tag["Invulnerable"] = _flag(mob.invulnerable)
@@ -197,6 +211,7 @@ def load_mob(mob, tag: dict) -> None:
             mob.kept_nbt[key] = _as_type(value, default)
         else:
             mob.kept_nbt[key] = copy(value)
+    mob_equipment.load(mob, tag)
 
     if mob.mob_type == "slime":
         set_size(mob, _as_type(tag.get("Size"), 0) + 1, False)

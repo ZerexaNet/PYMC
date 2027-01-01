@@ -376,6 +376,9 @@ async def run_events(server) -> None:
             if mob.alive and mob.health > 0:
                 from .monsters import burn
                 await burn(mob, server, *values)
+        elif kind.startswith("arrow_"):
+            from .arrows import run_event
+            await run_event(server, kind, mob, *values)
         elif kind == "moved":
             from handlers.play.entities import broadcast_teleport
             await broadcast_teleport(server, mob)

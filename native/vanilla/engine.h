@@ -128,6 +128,7 @@ struct Behavior {
     virtual void on_placed_by_player(Level&, int, Pos) {}
     virtual void entity_inside(Level&, int, Pos) {}
     virtual void lightning_strike(Level&, int, Pos) {}
+    virtual void projectile_hit(Level&, int, Pos, int, int) {}  // strength of the hit, ticks
     virtual bool sculk_activate(Level&, int, Pos, int, int) { return false; }  // power, frequency
     virtual bool shriek(Level&, int, Pos) { return false; }
 };

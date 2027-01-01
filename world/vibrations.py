@@ -240,9 +240,9 @@ def _handle_event(server, pos, squared: int, event: str, point, entity, now: int
 
 
 def player_of(entity):
-    """SculkShriekerBlockEntity.tryGetPlayer: a player, or the one who threw an item."""
-    if entity is not None and getattr(entity, "kind", None) == "item":
-        entity = getattr(entity, "thrower", None)
+    """SculkShriekerBlockEntity.tryGetPlayer: a player, or the one who threw an item or shot an arrow."""
+    if entity is not None and getattr(entity, "kind", None) in ("item", "arrow"):
+        entity = getattr(entity, "thrower" if entity.kind == "item" else "owner", None)
     return entity if entity is not None and hasattr(entity, "loaded_chunks") else None
 
 

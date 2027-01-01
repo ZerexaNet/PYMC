@@ -103,9 +103,9 @@ def damage_item(item, amount: int = 1) -> bool:
     return False
 
 
-async def damage_held_item(conn, server, amount: int = 1) -> bool:
+async def damage_held_item(conn, server, amount: int = 1, slot: int | None = None) -> bool:
     """
-    消耗玩家手持物品的耐久。损毁时清空槽位并同步物品栏。
+    消耗玩家手持物品 (slot 缺省为主手, 40 为副手) 的耐久。损毁时清空槽位并同步物品栏。
 
     Returns:
         True 如果物品损毁。
@@ -113,7 +113,7 @@ async def damage_held_item(conn, server, amount: int = 1) -> bool:
     inventory = getattr(conn, "inventory_obj", None)
     if inventory is None:
         return False
-    slot = conn.selected_hotbar_slot
+    slot = conn.selected_hotbar_slot if slot is None else slot
     item = inventory.get_slot(slot)
     if item is None or item.is_empty:
         return False
@@ -132,5 +132,5 @@ async def damage_held_item(conn, server, amount: int = 1) -> bool:
     from protocol.data_types import write_int, write_byte
     pid = get_clientbound_packet(conn.protocol_version, "entity_status")
     if pid is not None:
-        await conn.send_packet(pid, write_int(conn.entity_id) + write_byte(47))
+        await conn.send_packet(pid, write_int(conn.entity_id) + write_byte(48 if slot == 40 else 47))
     return True

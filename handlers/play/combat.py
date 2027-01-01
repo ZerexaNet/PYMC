@@ -94,15 +94,16 @@ def _attack_strength_and_crit(conn: Connection) -> tuple[float, bool]:
 async def _broadcast_entity_hurt(server, entity_id: int, x: float, z: float,
                                  attacker: Connection | None = None,
                                  damage_type: str = "minecraft:player_attack",
-                                 dead: bool = False):
+                                 dead: bool = False, direct=None):
     """Damage Event (+ 死亡时 Entity Event 3): 受击变红、音效和死亡动画。"""
     from protocol.data_types import write_varint, write_boolean, write_int, write_byte
     from protocol.gamedata import registry_index
     from protocol.packet_map import get_clientbound_packet
     type_id = registry_index("minecraft:damage_type").get(damage_type, 0)
     cause = (attacker.entity_id + 1) if attacker is not None else 0
+    direct_id = direct.entity_id + 1 if direct is not None else cause
     payload = (write_varint(entity_id) + write_varint(type_id) + write_varint(cause)
-               + write_varint(cause) + write_boolean(False))
+               + write_varint(direct_id) + write_boolean(False))
     for player in server.get_online_players():
         if player.protocol_version != 767:
             continue
@@ -246,9 +247,33 @@ async def _interact_minecart(conn: Connection, server, cart, action_type: int):
         await send_container_content(conn, window_id, slots)
 
 
-def damage_mob(server, entity, amount: float, source=None) -> bool:
+def _after_armor(entity, amount: float, damage_type: str) -> float:
+    """LivingEntity.getDamageAfterArmorAbsorb and getDamageAfterMagicAbsorb for a mob"""
+    from world.combat_rules import apply_armor, armor_totals, protection_factor
+    from world.food import damage_tag
+    attributes = getattr(entity, "attributes", None)
+    if attributes is None or math.isinf(amount):
+        return amount
+    from world.mob_equipment import armor_items
+    worn = armor_items(entity)
+    if damage_type not in damage_tag("bypasses_armor"):
+        points, toughness = armor_totals(worn)
+        amount = apply_armor(amount, min(30.0, points + attributes.value("generic.armor")),
+                             min(20.0, toughness + attributes.value("generic.armor_toughness")))
+    if damage_type not in damage_tag("bypasses_enchantments") and any(worn):
+        factor = protection_factor(worn, "燃烧" if damage_type in damage_tag("is_fire") else "",
+                                   projectile=damage_type in damage_tag("is_projectile"),
+                                   explosion=damage_type in damage_tag("is_explosion"))
+        amount *= 1.0 - factor / 25.0
+    return amount
+
+
+def damage_mob(server, entity, amount: float, source=None, damage_type: str | None = None, direct=None) -> bool:
     """
     对生物造成伤害。死亡时生成掉落物和经验球并移除实体。
+
+    source: 造成伤害的玩家或生物; direct: 直接击中的实体 (箭), 没有时就是 source。
+    damage_type 缺省为玩家攻击 (有 source) 或 generic。
 
     Returns:
         True 如果生物被击杀。
@@ -259,11 +284,13 @@ def damage_mob(server, entity, amount: float, source=None) -> bool:
         return False
     if getattr(entity, "invulnerable", False) and getattr(source, "gamemode", "") != "creative":
         return False                    # Entity.isInvulnerableTo
+    damage_type = damage_type or ("minecraft:generic" if source is None else "minecraft:player_attack")
     from world.combat_rules import damage_after_invulnerability
     amount, last_hurt, reset = damage_after_invulnerability(
         float(amount), getattr(entity, "invulnerable_ticks", 0), getattr(entity, "last_hurt", 0.0))
     if amount <= 0:
         return False
+    amount = _after_armor(entity, amount, damage_type)
     entity.last_hurt = last_hurt
     if reset:
         entity.invulnerable_ticks = 20
@@ -289,7 +316,8 @@ def damage_mob(server, entity, amount: float, source=None) -> bool:
     killer = source if source is not None and hasattr(source, "inventory_obj") else None
     if killer is not None:
         from world.advancement_triggers import fire
-        fire(killer, "player_killed_entity", server, entity=entity)
+        fire(killer, "player_killed_entity", server, entity=entity, damage=damage_type.removeprefix("minecraft:"),
+             direct=direct or killer)
     if getattr(entity, "age", 0) < 0:
         drops = []                      # LivingEntity.shouldDropLoot
     elif loot_tables.has(table):
@@ -299,7 +327,8 @@ def damage_mob(server, entity, amount: float, source=None) -> bool:
             tool = None if held is None or held.is_empty else held
         ctx = LootContext(tool=tool, killed_by_player=killer is not None,
                           on_fire=getattr(entity, "fire_ticks", 0) > 0,
-                          slime_size=getattr(entity, "size", None))
+                          slime_size=getattr(entity, "size", None),
+                          attacker_type="player" if killer is not None else getattr(source, "mob_type", None))
         if table == "entities/sheep" and not getattr(entity, "sheared", False):
             # a sheep's colour table (wool) includes the base sheep table (mutton)
             table = f"entities/sheep/{getattr(entity, 'color', 'white')}"
@@ -312,10 +341,23 @@ def damage_mob(server, entity, amount: float, source=None) -> bool:
         item = server.entity_manager.create_item(
             entity.x, entity.y + 0.3, entity.z, item_name, count)
         item.pickup_delay = 10  # 0.5s 拾取延迟, 避免死亡瞬间被吸走
+        if item_name == "minecraft:tipped_arrow":       # set_potion in the tables of strays and bogged
+            from world.inventory import ItemStack
+            item.stack = ItemStack(item_name, count, 0, {"potion": {"stray": "slowness"}.get(entity.mob_type, "poison")})
+    equipped = bool(getattr(entity, "equipment", None))
+    if equipped and getattr(entity, "age", 0) >= 0:
+        from world.mob_equipment import drops as equipment_drops
+        for stack in equipment_drops(entity, killer):
+            item = server.entity_manager.create_item(
+                entity.x, entity.y + 0.3, entity.z, stack.item_id, stack.count, stack)
+            item.pickup_delay = 10
 
     # 经验球
     xp_range = profile.get("xp", (0, 0)) if getattr(entity, "age", 0) >= 0 else None
     xp = _rng.randint(xp_range[0], xp_range[1]) if xp_range else 0
+    if xp > 0 and equipped:
+        from world.mob_equipment import experience
+        xp += experience(entity)
     if xp > 0:
         server.entity_manager.create_experience_orb(
             entity.x, entity.y + 0.3, entity.z, xp)

@@ -970,7 +970,7 @@ def register(manager):
                     await _send_update_health(target)
             elif getattr(target, "kind", "") == "mob":
                 from handlers.play.combat import damage_mob
-                damage_mob(ctx.server, target, float("inf"))
+                damage_mob(ctx.server, target, float("inf"), damage_type="minecraft:generic_kill")
             else:
                 ctx.server.entity_manager.remove_entity(target.entity_id)
                 from world.vibrations import post
@@ -1151,7 +1151,7 @@ def register(manager):
                 entity.x, entity.y, entity.z = x, y, z
             else:
                 from world.spawning import finalize_spawn
-                finalize_spawn(entity)
+                finalize_spawn(entity, server=ctx.server)
             if any(entity.uuid_value == mob.uuid_value for mob in manager_.of_kind("mob")):
                 return await ctx.fail(translate("commands.summon.failed.uuid"))
             manager_.add_entity(entity)

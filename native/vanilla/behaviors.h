@@ -500,18 +500,26 @@ struct Button : FaceAttached {
     int ticks;
     bool stone;
     Button(int s, int t, bool st) : FaceAttached(s), ticks(t), stone(st) {}
-    bool use(Level& L, int st, Pos pos) override {
-        if (prop_true(L, st, "powered")) return true;
+    void press(Level& L, int st, Pos pos) {
         st = L.table.with(st, "powered", true);
         L.set_block(pos, st, UPDATE_ALL);
         update_neighbours(L, st, pos);
         L.schedule_tick(pos, self, ticks);
         L.effect(FX_SOUND, pos, stone ? SND_STONE_BUTTON : SND_WOOD_BUTTON, 100);
         L.game_event(pos, EV_BLOCK_ACTIVATE);
+    }
+    bool arrow_in(Level& L, Pos pos) { return !stone && L.entity_count && L.entity_count(pos.x, pos.y, pos.z, 6) > 0; }
+    bool use(Level& L, int st, Pos pos) override {
+        if (!prop_true(L, st, "powered")) press(L, st, pos);
         return true;
     }
+    void entity_inside(Level& L, int st, Pos pos) override {
+        if (!prop_true(L, st, "powered") && arrow_in(L, pos)) press(L, st, pos);
+    }
     void tick(Level& L, int st, Pos pos) override {
-        if (prop_true(L, st, "powered")) {
+        if (prop_true(L, st, "powered") && arrow_in(L, pos)) {
+            L.schedule_tick(pos, self, ticks);
+        } else if (prop_true(L, st, "powered")) {
             st = L.table.with(st, "powered", false);
             L.set_block(pos, st, UPDATE_ALL);
             update_neighbours(L, st, pos);
@@ -709,6 +717,13 @@ struct DaylightDetector : Behavior {
 };
 
 struct Target : Behavior {
+    int self;
+    explicit Target(int s) : self(s) {}
+    void projectile_hit(Level& L, int st, Pos pos, int power, int ticks) override {
+        if (L.has_scheduled_tick(pos, self)) return;
+        L.set_block(pos, L.table.with(st, "power", power), UPDATE_ALL);
+        L.schedule_tick(pos, self, ticks);
+    }
     int get_signal(Level& L, int st, Pos, Dir) override { return L.table.prop_int(st, "power"); }
     bool is_signal_source(int) override { return true; }
     void tick(Level& L, int st, Pos pos) override {
@@ -1968,7 +1983,7 @@ inline void build_registry(Level& L) {
     add(L.B_OBSERVER, new Observer(L.B_OBSERVER));
     add(idx("lever"), new Lever(idx("lever")));
     add(L.B_REDSTONE_BLOCK, new RedstoneBlock());
-    add(idx("target"), new Target());
+    add(idx("target"), new Target(idx("target")));
     add(idx("redstone_lamp"), new RedstoneLamp(idx("redstone_lamp")));
     add(L.B_TNT, new Tnt(L.B_TNT));
     add(idx("note_block"), new NoteBlock(idx("note_block")));

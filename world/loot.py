@@ -37,6 +37,7 @@ class LootContext:
     on_fire: bool = False                  # the killed entity was burning
     is_baby: bool = False
     slime_size: int | None = None
+    attacker_type: str | None = None       # who killed the entity
     rng: random.Random = field(default_factory=lambda: _RNG)
 
 
@@ -213,6 +214,10 @@ class LootTables:
             return ctx.killed_by_player
         if kind == "minecraft:entity_properties":
             predicate = cond.get("predicate") or {}
+            if cond.get("entity") == "attacker":
+                from .monsters import SKELETONS
+                kinds = {"#minecraft:skeletons": SKELETONS}.get(predicate.get("type"))
+                return set(predicate) == {"type"} and kinds is not None and ctx.attacker_type in kinds
             flags = predicate.get("flags") or {}
             if "is_on_fire" in flags and bool(flags["is_on_fire"]) != ctx.on_fire:
                 return False

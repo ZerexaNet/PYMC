@@ -447,23 +447,30 @@ class Bell(_Use):
     """BellBlock.onHit / isProperHit: rings when struck on its open sides."""
 
     async def handle(self, conn, server, x, y, z, face, state, name, props):
-        directions = {0: "down", 1: "up", 2: "north", 3: "south", 4: "west", 5: "east"}
-        side = directions.get(face, "up")
         cursor = getattr(conn, "use_cursor", None)
-        if side in ("up", "down") or (cursor is not None and cursor[1] > 0.8124):
-            return False
-        axis = lambda d: "x" if d in ("west", "east") else "z"
-        attachment = props.get("attachment", "floor")
-        facing = props.get("facing", "north")
-        proper = (attachment == "ceiling" or (attachment == "floor" and axis(facing) == axis(side))
-                  or (attachment in ("single_wall", "double_wall") and axis(facing) != axis(side)))
-        if not proper:
-            return False
-        if hasattr(server, "_send_block_action"):
-            await server._send_block_action((x, y, z), name, 1, face)      # direction.get3DDataValue()
-        await _sound(server, (x, y, z), "block.bell.use", 2.0, 1.0)
-        _event(server, "block_change", (x, y, z), conn)
-        return True
+        side = _SIDES[face] if 0 <= face < 6 else "up"
+        return await ring_bell(server, (x, y, z), side, 0.0 if cursor is None else cursor[1], name, props, conn)
+
+
+_SIDES = ("down", "up", "north", "south", "west", "east")
+
+
+async def ring_bell(server, pos, side: str, height: float, name: str, props: dict, player) -> bool:
+    """BellBlock.onHit: ``height`` is where the bell was struck, from the bottom of the block."""
+    if side in ("up", "down") or height > 0.8124:
+        return False
+    axis = lambda d: "x" if d in ("west", "east") else "z"
+    attachment = props.get("attachment", "floor")
+    facing = props.get("facing", "north")
+    proper = (attachment == "ceiling" or (attachment == "floor" and axis(facing) == axis(side))
+              or (attachment in ("single_wall", "double_wall") and axis(facing) != axis(side)))
+    if not proper:
+        return False
+    if hasattr(server, "_send_block_action"):
+        await server._send_block_action(pos, name, 1, _SIDES.index(side))      # direction.get3DDataValue()
+    await _sound(server, pos, "block.bell.use", 2.0, 1.0)
+    _event(server, "block_change", pos, player)
+    return True
 
 
 # ---------------------------------------------------------------- end portal frame

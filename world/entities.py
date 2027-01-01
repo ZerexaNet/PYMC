@@ -4,7 +4,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from . import animals, enderman, monsters, slime
+from . import animals, enderman, mob_equipment, monsters, skeleton, slime
 from .blocks import AIR, WATER, LAVA, FIRE, SOUL_FIRE, POWDER_SNOW, POWDER_SNOW_CAULDRON
 
 
@@ -67,12 +67,11 @@ MOB_PROFILES = {
         "category": "hostile",
         "health": 20.0,
         "speed": 0.07,
-        "follow_range": 35.0,
-        "attack_damage": 2.0,
-        "attack_range": 15.0,
-        "attack_interval": 30,
+        "follow_range": 16.0,
+        "attack_damage": 2.0,                      # hand to hand; with a bow: world/skeleton.py
+        "attack_range": 1.7,
+        "attack_interval": 20,
         "height": 1.99,
-        "ranged": True,
         "drops": [("minecraft:bone", 0, 2), ("minecraft:arrow", 0, 2)],
         "xp": (5, 5),
     },
@@ -110,10 +109,10 @@ MOB_PROFILES["enderman"] = {
     "drops": [("minecraft:ender_pearl", 0, 1)], "xp": (5, 5)}
 MOB_PROFILES["husk"] = MOB_PROFILES["zombie_villager"] = MOB_PROFILES["zombie"]
 MOB_PROFILES["stray"] = MOB_PROFILES["skeleton"]
-MOB_PROFILES["bogged"] = MOB_PROFILES["skeleton"] | {"health": 16.0, "attack_interval": 70}
+MOB_PROFILES["bogged"] = MOB_PROFILES["skeleton"] | {"health": 16.0}
 
 
-_OWN_AI = {"slime": slime.goals, "enderman": enderman.goals}
+_OWN_AI = {"slime": slime.goals, "enderman": enderman.goals} | dict.fromkeys(monsters.SKELETONS, skeleton.goals)
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -288,6 +287,14 @@ class MobEntity(Entity):
         self.stared_at: str | None = None
         self.stare_ticks = self.far_ticks = self.target_since = 0
         self.speed_factor = 1.0                     # its speed compared with the profile's
+        self.equipment: list = [None] * mob_equipment.SLOTS
+        self.item_components: list[dict] = [{} for _ in self.equipment]
+        self.drop_chances = [mob_equipment.DROP_CHANCE] * mob_equipment.SLOTS
+        self.equipment_version = self.sent_equipment = 0
+        self.arrow_count = self.arrow_time = 0      # arrows that stick in it
+        self.aiming, self.draw_ticks = False, None  # skeletons
+        self.see_time, self.shot_wait, self.strafe_time = 0, -1, -1
+        self.strafe_left = self.strafe_back = False
         self._rng = random.Random((entity_id << 16) ^ int(x * 31) ^ int(z * 131))
         self.metadata = {
             "mob_type": mob_type,
@@ -363,6 +370,8 @@ class MobEntity(Entity):
             return False
         if self.animal is not None:
             animals.tick(self, server)
+        if self.arrow_count > 0:
+            monsters.tick_arrows(self)
         if self.fire_ticks > 0 or self.mob_type in monsters.SUN_SENSITIVE:
             monsters.tick(self, server)
         if not self.ai_enabled:

@@ -240,9 +240,11 @@ async def _handle_block_dig(conn: Connection, payload: bytes, server):
         _drop_held_item(conn, server, whole_stack=(status == 3))
         return
     if status in (5, 6):
-        from handlers.play.item_use import stop
-        stop(conn)
-        if status == 6:
+        from handlers.play.item_use import release, stop
+        if status == 5:
+            await release(conn, server)
+        else:
+            stop(conn)
             await _swap_hands(conn, server)
         return
     if status not in (0, 2):
