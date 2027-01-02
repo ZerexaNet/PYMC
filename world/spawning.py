@@ -33,7 +33,7 @@ from .blocks import AIR, GRASS_BLOCK
 HOSTILE = ("zombie", "skeleton", "creeper", "spider", "husk", "stray", "bogged", "zombie_villager", "slime",
            "enderman")
 PASSIVE = ("pig", "cow", "sheep", "chicken", "rabbit", "wolf", "horse", "donkey", "mooshroom", "polar_bear", "goat",
-           "fox", "llama", "parrot")
+           "fox", "llama", "parrot", "panda")
 # block tags rabbits_spawnable_on, wolves_spawnable_on, goats_spawnable_on and foxes_spawnable_on, next to the grass block
 OWN_GROUND = {"rabbit": ("snow", "snow_block", "sand"), "wolf": ("snow", "snow_block", "coarse_dirt", "podzol"),
               "goat": ("stone", "snow", "snow_block", "packed_ice", "gravel"),
@@ -168,7 +168,7 @@ def can_spawn(category: str, mob_type: str, feet: int | None, head: int | None, 
 def _fits(server, x: int, y: int, z: int, mob_type: str) -> bool:
     """Level.noCollision for the big mobs; the others fit when the block and the one above are free."""
     side, height = {"spider": (1, 1), "slime": (1, 3), "enderman": (0, 3), "polar_bear": (1, 2), "horse": (1, 2),
-                    "donkey": (1, 2)}.get(mob_type, (0, 0))
+                    "donkey": (1, 2), "panda": (1, 2)}.get(mob_type, (0, 0))
     around = range(-side, side + 1)
     return all(_passable(server.get_block_at(x + dx, y + dy, z + dz))
                for dy in range(height) for dx in around for dz in around)

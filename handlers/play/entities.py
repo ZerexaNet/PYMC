@@ -279,10 +279,10 @@ async def broadcast_teleport(server, entity):
 
 async def sync_quick_mobs(server, tick_count: int):
     """A jump is about as long as the pause between two regular updates: send slimes, rabbits, goats and parrots in the air every
-    3 ticks, and running wolves, ramming goats and horses with a rider."""
+    3 ticks, and running wolves, ramming goats, rolling pandas and horses with a rider."""
     if tick_count % 3 == 0:
         for mob in server.entity_manager.of_kind("mob"):
-            if (mob.airborne or (mob.flight is not None and not mob.on_ground) or mob.passenger is not None or (mob.mob_type == "rabbit" and mob.hop_wait > 7)
+            if (mob.airborne or (mob.flight is not None and not mob.on_ground) or mob.passenger is not None or (mob.panda is not None and mob.panda.rolling) or (mob.mob_type == "rabbit" and mob.hop_wait > 7)
                     or (mob.goat is not None and mob.goat.ram is not None and mob.goat.ram.edge is not None)
                     or (mob.mob_type == "wolf" and (abs(mob.vx) > 0.05 or abs(mob.vz) > 0.05))):
                 await broadcast_teleport(server, mob)

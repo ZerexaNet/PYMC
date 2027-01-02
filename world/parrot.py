@@ -159,6 +159,6 @@ def _look_around(mob, server) -> None:
         mob.look_time = _rng.randint(40, 79)
     if mob.look_time > 0:
         mob.look_time -= 1
-        player = mob._nearest_player(server, 8.0)
+        player = mob._nearest_player(server, float(mob.profile["look_range"]))
         if player is not None:
             mob._look_at(player.x, player.y, player.z)

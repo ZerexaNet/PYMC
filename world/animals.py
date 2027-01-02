@@ -4,7 +4,7 @@ AgeableMob, Animal, BreedGoal, TemptGoal, FollowParentGoal, EatBlockGoal and Chi
 living animal, ``goals`` decides the movement when one of these goals is active; otherwise the usual AI (native or
 Python) runs. Rabbits, wolves and horses have more goals: world/rabbit.py, world/wolf.py, world/horse.py,
 world/polar_bear.py, world/goat.py, world/fox.py, world/llama.py,
-world/cat.py.
+world/cat.py, world/parrot.py, world/panda.py.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import uuid
 from dataclasses import dataclass
 from functools import lru_cache
 
-from . import cat, fox, goat, horse, llama, mooshroom, parrot, rabbit, wolf
+from . import cat, fox, goat, horse, llama, mooshroom, panda, parrot, rabbit, wolf
 
 BABY_AGE = -24000               # AgeableMob.BABY_START_AGE
 BREED_COOLDOWN = 6000
@@ -47,6 +47,7 @@ SPECIES = {
     "cat": Species("cat_food", cat.CREEP, 0.0, breed_speed=cat.WALK),
     "ocelot": Species("ocelot_food", cat.CREEP, 0.0, breed_speed=cat.WALK),
     "parrot": Species("", 0.0, 0.0),
+    "panda": Species("panda_food", 1.0, 1.25 * 1.25),
     "polar_bear": Species("", 0.0, 1.25 * 1.25),
     "goat": Species("goat_food", goat.WALK, goat.WALK),
     "fox": Species("fox_food", 0.0, 1.25 * 1.25),           # food does not tempt them
@@ -104,11 +105,11 @@ def fall_in_love(mob, player, server) -> None:
 
 def finalize_spawn(mob, rng, group: dict, server=None) -> None:
     """AgeableMob.finalizeSpawn: from the second animal of a group on, 1 in 20 is a baby (every rabbit, ocelot and polar bear,
-    no wolf or parrot, 1 in 5 donkeys; of the foxes every one from the third on). Sheep.finalizeSpawn: the colour of a sheep that did not come from breeding or from saved data. See spawning.finalize_spawn."""
+    no wolf or parrot, 1 in 5 donkeys and pandas; of the foxes every one from the third on). Sheep.finalizeSpawn: the colour of a sheep that did not come from breeding or from saved data. See spawning.finalize_spawn."""
     if mob.goat is not None:
         goat.finalize_spawn(mob, rng)
     if mob.animal is not None:
-        chance = {"rabbit": 1.0, "polar_bear": 1.0, "ocelot": 1.0, "wolf": -1.0, "parrot": -1.0, "donkey": 0.2, "mule": 0.2}.get(mob.mob_type, 0.05)
+        chance = {"rabbit": 1.0, "polar_bear": 1.0, "ocelot": 1.0, "wolf": -1.0, "parrot": -1.0, "donkey": 0.2, "mule": 0.2, "panda": 0.2}.get(mob.mob_type, 0.05)
         if mob.fox is not None:
             chance = 1.0 if group.get("animals", 0) > 1 else -1.0
         if group.get("animals", 0) > 0 and rng.random() <= chance:
@@ -118,6 +119,8 @@ def finalize_spawn(mob, rng, group: dict, server=None) -> None:
         horse.finalize_spawn(mob, rng, group)
     if mob.fox is not None:
         fox.finalize_spawn(mob, rng, group, server)
+    if mob.panda is not None:
+        panda.finalize_spawn(mob, rng)
     if mob.cat is not None:
         cat.finalize_spawn(mob, rng, server)
     if mob.mob_type == "parrot":
@@ -190,7 +193,7 @@ def goals(mob, server) -> bool:
 
 
 PANIC_SPEED = {"pig": 1.25, "cow": 2.0, "mooshroom": 2.0, "polar_bear": 4.0, "goat": 4.0, "fox": 2.2 * 2.2, "sheep": 1.25,
-               "chicken": 1.4, "rabbit": rabbit.factor(2.2), "wolf": 1.5 * 1.5, "cat": 1.5 * 1.5, **dict.fromkeys(horse.KINDS, horse.factor(1.2)),
+               "chicken": 1.4, "rabbit": rabbit.factor(2.2), "wolf": 1.5 * 1.5, "panda": 4.0, "cat": 1.5 * 1.5, **dict.fromkeys(horse.KINDS, horse.factor(1.2)),
                "trader_llama": horse.factor(2.0)}
 
 
@@ -248,13 +251,18 @@ def _mates(mob, server) -> list:
             if mob.mob_type not in ("wolf", "cat") or wolf.can_mate(mob, other)]
 
 
+def _nearest_mate(mob, server):
+    """BreedGoal.getFreePartner"""
+    near = [(d, other) for other in _mates(mob, server) if other.in_love > 0
+            and (d := mob.distance_squared_to(other.x, other.y, other.z)) <= 64.0]
+    return min(near, key=lambda pair: pair[0])[1] if near else None
+
+
 def _breed(mob, server) -> bool:
     partner = mob.partner
     if partner is None or not partner.alive or partner.health <= 0 or partner.in_love <= 0:
         mob.love_time = 0
-        near = [(d, other) for other in _mates(mob, server) if other.in_love > 0
-                and (d := mob.distance_squared_to(other.x, other.y, other.z)) <= 64.0]
-        partner = mob.partner = min(near, key=lambda pair: pair[0])[1] if near else None
+        partner = mob.partner = _nearest_mate(mob, server)
         if partner is None:
             return False
     _walk_to(mob, partner, mob.animal.breed_speed, 1.0, server)
@@ -300,6 +308,8 @@ def offspring(mob, partner, server):
         child.coat = mooshroom.child_coat(mob, partner)
     elif mob.goat is not None:
         goat.inherit(child, mob, partner)
+    elif mob.panda is not None:
+        panda.inherit(child, mob, partner)
     elif mob.fox is not None:
         child.coat = _rng.choice((mob.coat, partner.coat))
     elif mob.mob_type == "rabbit":
@@ -344,21 +354,24 @@ def _tempting_players(server) -> list:
     return found
 
 
-def _tempt(mob, server) -> bool:
-    if mob.calm_down > 0:
-        mob.calm_down -= 1
-        return False
-    players = _tempting_players(server)
-    if not players and not mob.tempted:
-        return False
+def _tempter(mob, server):
+    """The nearest player with something it wants"""
     best, best_distance = None, math.inf
-    for player, items in players:
+    for player, items in _tempting_players(server):
         if items.isdisjoint(item_tag(mob.animal.tempted_by or mob.animal.food)) and items.isdisjoint(mob.animal.also_tempts):
             continue
         reach = 8.0 if getattr(player, "sneaking", False) else 10.0             # LivingEntity.getVisibilityPercent
         distance = mob.distance_squared_to(player.x, player.y, player.z)
         if distance <= reach * reach and distance < best_distance:
             best, best_distance = player, distance
+    return best
+
+
+def _tempt(mob, server) -> bool:
+    if mob.calm_down > 0:
+        mob.calm_down -= 1
+        return False
+    best = _tempter(mob, server)
     if best is None:
         if mob.tempted:
             mob.tempted, mob.calm_down = False, 100

@@ -4,7 +4,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from . import (animals, cat, enderman, flying, fox, goat, horse, hunting, llama, mob_equipment, mob_physics, monsters, parrot, pathfinding,
+from . import (animals, cat, enderman, flying, fox, goat, horse, hunting, llama, mob_equipment, mob_physics, monsters, panda, parrot, pathfinding,
                polar_bear, rabbit, skeleton, slime, wolf)
 from .blocks import AIR, WATER, LAVA, FIRE, SOUL_FIRE, POWDER_SNOW, POWDER_SNOW_CAULDRON
 
@@ -132,6 +132,9 @@ MOB_PROFILES["ocelot"] = MOB_PROFILES["cat"] | {"drops": []}
 MOB_PROFILES["parrot"] = {                         # the speed is only the unit of world/flying.py
     "category": "passive", "health": 6.0, "speed": 0.1, "flying_speed": 0.4, "wander_interval": 120, "look_range": 8.0,
     "height": 0.9, "follow_range": 16.0, "attack_damage": 3.0, "drops": [("minecraft:feather", 1, 2)], "xp": (1, 3)}
+MOB_PROFILES["panda"] = {
+    "category": "passive", "health": 20.0, "speed": 0.0486, "wander_interval": 120, "look_range": 6.0, "height": 1.25,
+    "follow_range": 16.0, "attack_damage": 6.0, "drops": [("minecraft:bamboo", 1, 1)], "xp": (1, 3)}
 MOB_PROFILES["horse"] = {                          # world/horse.py: its speed counts twice, like in vanilla
     "category": "passive", "health": 53.0, "speed": 0.108, "stroll": 0.49, "wander_interval": 120, "look_range": 6.0,
     "height": 1.6, "drops": [("minecraft:leather", 0, 2)], "xp": (1, 3)}
@@ -148,7 +151,7 @@ _OWN_AI = ({"slime": slime.goals, "enderman": enderman.goals, "creeper": hunting
             "rabbit": rabbit.goals, "wolf": wolf.goals, "polar_bear": polar_bear.goals,
             "goat": goat.goals, "fox": fox.goals}
            | dict.fromkeys(horse.KINDS, horse.goals) | dict.fromkeys(llama.KINDS, llama.goals)
-           | dict.fromkeys(cat.KINDS, cat.goals) | {"parrot": parrot.goals}
+           | dict.fromkeys(cat.KINDS, cat.goals) | {"parrot": parrot.goals, "panda": panda.goals}
            | dict.fromkeys(monsters.ZOMBIES, hunting.goals) | dict.fromkeys(monsters.SKELETONS, skeleton.goals))
 
 
@@ -354,6 +357,7 @@ class MobEntity(Entity):
         self.saddlebags = horse.Saddlebags(mob_type) if mob_type in horse.KINDS else None
         self.cat = cat.Cat() if mob_type in cat.KINDS else None
         self.llama = llama.Llama() if mob_type in llama.KINDS else None
+        self.panda = panda.Panda() if mob_type == "panda" else None
         self.flight = flying.Flight() if mob_type in flying.KINDS else None
         self.passenger = None                       # a player: world/riding.py
         self.throws_off, self.fallen, self.last_fall = False, 0.0, 0.0
@@ -415,6 +419,8 @@ class MobEntity(Entity):
             return goat.own_data(self)
         if self.fox is not None:
             return fox.own_data(self)
+        if self.panda is not None:
+            return panda.own_data(self)
         if self.cat is not None:
             return cat.own_data(self)
         if self.mob_type == "parrot":
@@ -435,7 +441,7 @@ class MobEntity(Entity):
         if "speed" in base:                         # PyMC's own unit: scaled by the attribute
             name = "generic.movement_speed"
             self.speed_factor = values.value(name) / values.default(name) * (1.5 if self.baby_zombie else 1.0)
-            if self.saddlebags is not None:
+            if self.saddlebags is not None or self.panda is not None:
                 self.speed_factor **= 2
             self.profile["speed"] = base["speed"] * self.speed_factor
         for key, name in (("follow_range", "generic.follow_range"), ("attack_damage", "generic.attack_damage"),
