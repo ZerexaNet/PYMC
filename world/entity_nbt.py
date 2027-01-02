@@ -39,7 +39,7 @@ _KEPT = {
     "wolf": {},
     "mooshroom": {}, "polar_bear": {}, "goat": {}, "fox": {"CanPickUpLoot": NbtByte(1)},
     "horse": {}, "donkey": {}, "mule": {}, "llama": {}, "trader_llama": {},
-    "cat": {}, "ocelot": {},
+    "cat": {}, "ocelot": {}, "parrot": {},
     "chicken": {"IsChickenJockey": NbtByte(0)},
     "zombie": {"CanBreakDoors": NbtByte(0), "InWaterTime": -1, "DrownedConversionTime": -1},
     "skeleton": {"StrayConversionTime": -1},
@@ -130,7 +130,7 @@ def save_player(conn) -> dict:
         "username", "x", "y", "z", "yaw", "pitch", "health", "food", "saturation", "exhaustion",
         "food_tick_timer", "absorption", "experience_total",
         "experience_level", "experience_progress", "gamemode", "on_ground", "air_supply", "fire_ticks", "freeze_ticks",
-        "personal_spawn") if hasattr(conn, key)}
+        "personal_spawn", "shoulders") if hasattr(conn, key)}
     state["selected_slot"] = conn.selected_hotbar_slot
     state["flying"] = bool(getattr(conn, "flying", False))
     if conn.inventory_obj is not None:
@@ -185,6 +185,10 @@ def save_mob(mob, tag: dict) -> dict:
         tag["EggLayTime"] = mob.egg_time
     if mob.mob_type == "rabbit":
         tag.update(RabbitType=COATS[mob.coat], MoreCarrotTicks=mob.more_carrots)
+    if mob.mob_type == "parrot":
+        if mob.owner is not None:
+            tag["Owner"] = uuid_to_nbt(mob.owner)
+        tag.update(Sitting=_flag(mob.sitting), Variant=mob.coat)
     if mob.mob_type == "ocelot":
         tag["Trusting"] = _flag(mob.cat.trusting)
     if mob.mob_type in ("wolf", "cat"):
@@ -278,6 +282,11 @@ def load_mob(mob, tag: dict) -> None:
         number_of = int(number(tag.get("RabbitType")))
         mob.coat = next((coat for coat, n in COATS.items() if n == number_of), "brown")
         mob.more_carrots = _as_type(tag.get("MoreCarrotTicks"), 0)
+    if mob.mob_type == "parrot":
+        mob.owner = uuid_from_nbt(tag.get("Owner"))
+        mob.tame, mob.sitting = mob.owner is not None, bool(number(tag.get("Sitting")))
+        mob.sits = mob.sitting
+        mob.coat = max(0, min(4, int(number(tag.get("Variant")))))
     if mob.mob_type == "ocelot":
         mob.cat.trusting = bool(number(tag.get("Trusting")))
     if mob.mob_type in ("wolf", "cat"):

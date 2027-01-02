@@ -33,7 +33,7 @@ from .blocks import AIR, GRASS_BLOCK
 HOSTILE = ("zombie", "skeleton", "creeper", "spider", "husk", "stray", "bogged", "zombie_villager", "slime",
            "enderman")
 PASSIVE = ("pig", "cow", "sheep", "chicken", "rabbit", "wolf", "horse", "donkey", "mooshroom", "polar_bear", "goat",
-           "fox", "llama")
+           "fox", "llama", "parrot")
 # block tags rabbits_spawnable_on, wolves_spawnable_on, goats_spawnable_on and foxes_spawnable_on, next to the grass block
 OWN_GROUND = {"rabbit": ("snow", "snow_block", "sand"), "wolf": ("snow", "snow_block", "coarse_dirt", "podzol"),
               "goat": ("stone", "snow", "snow_block", "packed_ice", "gravel"),
@@ -132,6 +132,9 @@ def _grounds(mob_type: str) -> frozenset[int]:
     from .chunk_io import STATE_ID_TO_BLOCK
     own = ("mycelium",) if mob_type == "mooshroom" else ("grass_block", *OWN_GROUND.get(mob_type, ()))
     names = {"minecraft:" + name for name in own}
+    if mob_type == "parrot":
+        from .parrot import _trees
+        return _trees() | {state for state, (name, _) in STATE_ID_TO_BLOCK.items() if name in names}
     if mob_type == "ocelot":
         names |= {name for name, _ in STATE_ID_TO_BLOCK.values() if name.endswith("_leaves")}
     return frozenset(({GRASS_BLOCK} if "grass_block" in own else set()) | {state for state, (name, _) in STATE_ID_TO_BLOCK.items() if name in names})
@@ -149,6 +152,8 @@ def can_spawn(category: str, mob_type: str, feet: int | None, head: int | None, 
     """Whether the blocks at a position allow a mob of this kind (the light is a separate check)."""
     if mob_type == "ocelot":                        # among the monsters of the jungles; it fits under leaves
         return category == "hostile" and _empty(feet) and ground in _grounds("ocelot")
+    if mob_type == "parrot":                        # on trees as well
+        return category == "passive" and _empty(feet) and _empty(head) and ground in _grounds("parrot")
     if mob_type not in (HOSTILE if category == "hostile" else PASSIVE):
         return False
     if ground is None or not _empty(feet) or not _empty(head):

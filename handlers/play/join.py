@@ -77,6 +77,9 @@ def _restore_player_state(conn: Connection, server, player_state: dict | None):
         conn.fire_ticks = int(player_state.get("fire_ticks", 0))
         conn.freeze_ticks = int(player_state.get("freeze_ticks", 0))
         conn.flying = bool(player_state.get("flying", False))
+        shoulders = player_state.get("shoulders")
+        if shoulders and any(shoulders):
+            conn.shoulders, conn.shoulders_sent = list(shoulders), False
         warnings = player_state.get("warden_spawn_tracker")
         if warnings and any(warnings):
             from world.sculk_shrieker import WardenSpawnTracker
@@ -694,6 +697,8 @@ async def _damage_player(conn: Connection, amount: float, reason: str, server):
         add_exhaustion(conn, damage_exhaustion(damage_type))
     conn.health = max(0.0, conn.health - (amount - absorbed))
     conn.last_damage_reason = reason
+    from world.shoulders import release
+    release(conn, server)
     await _send_update_health(conn)
     await _broadcast_damage_event(conn, server, damage_type)
     from world.vibrations import post
@@ -710,6 +715,8 @@ async def _kill_player(conn: Connection, server, death_message):
     from protocol.text import encode_component
 
     conn.health = 0.0
+    from world.shoulders import release
+    release(conn, server)
     conn._dead = True
     conn.fire_ticks = 0
     from world.vibrations import post

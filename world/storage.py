@@ -1297,7 +1297,10 @@ class WorldStorage:
                 from protocol.nbt import decode_nbt
                 from .level_data import _plain
                 root, _ = decode_nbt(raw, 0, with_type=True, with_name=True)
-                return player_nbt_to_state(_plain(root or {}))
+                state = player_nbt_to_state(_plain(root or {}))
+                if any((root or {}).get(key) for key in _SHOULDERS):        # with their NBT types
+                    state["shoulders"] = [root.get(key) or None for key in _SHOULDERS]
+                return state
             except Exception as e:
                 logger.error(f"Failed to load player data {path.name}: {e}")
         legacy = self._legacy_playerdata_path(player_uuid)
@@ -1510,6 +1513,7 @@ def player_state_to_nbt(data: dict) -> dict:
         },
         "bukkit": {"lastKnownName": str(data.get("username", ""))},
     }
+    root.update({key: tag for key, tag in zip(_SHOULDERS, data.get("shoulders") or ()) if tag})
     warnings = data.get("warden_spawn_tracker") or [0, 0, 0]
     root["warden_spawn_tracker"] = dict(zip(_WARDEN_TRACKER_KEYS, (int(v) for v in warnings)))
     spawn = data.get("personal_spawn")
@@ -1520,6 +1524,7 @@ def player_state_to_nbt(data: dict) -> dict:
     return root
 
 
+_SHOULDERS = ("ShoulderEntityLeft", "ShoulderEntityRight")
 # WardenSpawnTracker.CODEC
 _WARDEN_TRACKER_KEYS = ("ticks_since_last_warning", "warning_level", "cooldown_ticks")
 
