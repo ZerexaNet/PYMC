@@ -208,6 +208,28 @@ class Riding(Base):
         self.assertEqual((conn.vehicle, conn.x, mob.passenger), (None, 20.0, None))
 
 
+    def test_minecarts_take_their_passenger_along_as_well(self):
+        from commands.vanilla.essentials import teleport
+        from world.minecart import MinecartEntity, mount
+        conn = self.player()
+        cart = MinecartEntity(900, 2.5, 64.0, 0.5, "minecart")
+        self.manager.add_entity(cart)
+        self.assertTrue(mount(cart, conn, self.server))
+        self.tick()
+        self.streamed.reset_mock()
+        cart.x = 40.5                                           # another chunk
+        self.tick()
+        self.assertAlmostEqual(conn.x, 40.5)
+        self.streamed.assert_called_once_with(conn, self.server)
+        with mock.patch("commands.vanilla.essentials._is_player", lambda target: target is conn):
+            self.a.run(teleport(self.server, conn, 2.0, 70.0, 2.0))
+        self.assertEqual((conn.vehicle, cart.passenger, conn.x), (None, None, 2.0))
+        mount(cart, conn, self.server)
+        conn._dead = True
+        self.tick()
+        self.assertEqual((conn.vehicle, cart.passenger), (None, None))
+
+
 class Care(Base):
     def test_food(self):
         conn = self.player("wheat", 9)
