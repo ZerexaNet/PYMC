@@ -465,6 +465,7 @@ def _run_queue(view: View) -> None:
                 break
         if search.found is not None:
             queue.popleft()
+            search.steps = None                     # the generator holds the search: no garbage for the collector
 
 
 def _skip_start(mob, nav) -> None:
