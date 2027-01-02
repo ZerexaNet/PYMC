@@ -112,10 +112,10 @@ def _is_field(server, x: int, y: int, z: int) -> bool:
             and _carrots(server, x, y + 1, z) == 7)
 
 
-def find_block(mob, server, reach: int, fits) -> tuple | None:
-    """MoveToBlockGoal.findNearestBlock: one block down first, then at its feet and two down, from the middle outwards"""
+def find_block(mob, server, reach: int, fits, levels=(-1, 0, -2)) -> tuple | None:
+    """MoveToBlockGoal.findNearestBlock, from the middle outwards. ``levels``: the heights in the order it looks at them"""
     bx, by, bz = math.floor(mob.x), math.floor(mob.y), math.floor(mob.z)
-    for y in (by - 1, by, by - 2):
+    for y in (by + level for level in levels):
         for ring in range(reach):
             for x in range(-ring, ring + 1):
                 for z in (range(-ring, ring + 1) if abs(x) == ring else (-ring, ring)):

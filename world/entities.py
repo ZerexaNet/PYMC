@@ -4,8 +4,8 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from . import (animals, enderman, fox, goat, horse, hunting, llama, mob_equipment, mob_physics, monsters, pathfinding, polar_bear, rabbit,
-               skeleton, slime, wolf)
+from . import (animals, cat, enderman, fox, goat, horse, hunting, llama, mob_equipment, mob_physics, monsters, pathfinding, polar_bear,
+               rabbit, skeleton, slime, wolf)
 from .blocks import AIR, WATER, LAVA, FIRE, SOUL_FIRE, POWDER_SNOW, POWDER_SNOW_CAULDRON
 
 
@@ -125,6 +125,10 @@ MOB_PROFILES["goat"] = {
 MOB_PROFILES["fox"] = {
     "category": "passive", "health": 10.0, "speed": 0.194, "wander_interval": 120, "look_range": 24.0, "height": 0.7,
     "follow_range": 32.0, "attack_damage": 2.0, "drops": [], "xp": (1, 3)}
+MOB_PROFILES["cat"] = {
+    "category": "passive", "health": 10.0, "speed": 0.194, "stroll": 0.64, "wander_interval": 120, "look_range": 10.0,
+    "height": 0.7, "follow_range": 16.0, "attack_damage": 3.0, "drops": [("minecraft:string", 0, 2)], "xp": (1, 3)}
+MOB_PROFILES["ocelot"] = MOB_PROFILES["cat"] | {"drops": []}
 MOB_PROFILES["horse"] = {                          # world/horse.py: its speed counts twice, like in vanilla
     "category": "passive", "health": 53.0, "speed": 0.108, "stroll": 0.49, "wander_interval": 120, "look_range": 6.0,
     "height": 1.6, "drops": [("minecraft:leather", 0, 2)], "xp": (1, 3)}
@@ -141,6 +145,7 @@ _OWN_AI = ({"slime": slime.goals, "enderman": enderman.goals, "creeper": hunting
             "rabbit": rabbit.goals, "wolf": wolf.goals, "polar_bear": polar_bear.goals,
             "goat": goat.goals, "fox": fox.goals}
            | dict.fromkeys(horse.KINDS, horse.goals) | dict.fromkeys(llama.KINDS, llama.goals)
+           | dict.fromkeys(cat.KINDS, cat.goals)
            | dict.fromkeys(monsters.ZOMBIES, hunting.goals) | dict.fromkeys(monsters.SKELETONS, skeleton.goals))
 
 
@@ -305,7 +310,7 @@ class MobEntity(Entity):
         self.love_cause: uuid.UUID | None = None
         self.partner = self.parent = None           # what BreedGoal and FollowParentGoal walk to
         self.love_time = self.calm_down = self.eat_ticks = 0
-        self.tempted = False
+        self.tempted = False                        # or the player that tempts it
         self.egg_time = random.randrange(6000) + 6000
         self.undead = mob_type in monsters.UNDEAD
         self.baby_zombie = False
@@ -328,7 +333,7 @@ class MobEntity(Entity):
         self.nav = pathfinding.Navigation()
         self.flees_from = self.flees_to = None      # world/fleeing.py
         # rabbits and wolves: what the fur looks like
-        self.coat = {"rabbit": "brown", "wolf": "pale", "horse": 0, "mooshroom": "red", "fox": "red", "llama": 0,
+        self.coat = {"rabbit": "brown", "wolf": "pale", "horse": 0, "mooshroom": "red", "fox": "red", "llama": 0, "cat": "black",
                      "trader_llama": 0}.get(mob_type)
         self.hop_speed = self.hop_power = 0.0
         self.hop_wait, self.raid_wait, self.raid_ticks = 0, random.randrange(400), 0
@@ -344,6 +349,7 @@ class MobEntity(Entity):
         self.fox = fox.Fox() if mob_type == "fox" else None
         # horses; the counters are ticks, 0: no
         self.saddlebags = horse.Saddlebags(mob_type) if mob_type in horse.KINDS else None
+        self.cat = cat.Cat() if mob_type in cat.KINDS else None
         self.llama = llama.Llama() if mob_type in llama.KINDS else None
         self.passenger = None                       # a player: world/riding.py
         self.throws_off, self.fallen = False, 0.0
@@ -404,6 +410,8 @@ class MobEntity(Entity):
             return goat.own_data(self)
         if self.fox is not None:
             return fox.own_data(self)
+        if self.cat is not None:
+            return cat.own_data(self)
         if self.llama is not None:
             return ((17, "byte", horse.flags(self)), (18, "bool", horse.chested(self)),
                     (19, "int", self.llama.strength), (20, "int", self.coat))

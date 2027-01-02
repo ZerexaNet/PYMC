@@ -34,9 +34,9 @@ async def _consume(conn, server, hand: int) -> None:
 async def interact(conn, server, mob, hand: int) -> bool:
     """True when the click did something."""
     stack = _held(conn, hand)
-    if mob.health <= 0 or (stack is None and mob.mob_type != "wolf" and mob.saddlebags is None):
+    if mob.health <= 0 or (stack is None and mob.mob_type not in ("wolf", "cat") and mob.saddlebags is None):
         return False
-    use = _use_on_wolf if mob.mob_type == "wolf" else _use_on_horse if mob.saddlebags is not None else _use
+    use = _use_on_wolf if mob.mob_type == "wolf" else _use_on_cat if mob.cat is not None else _use_on_horse if mob.saddlebags is not None else _use
     done = await use(conn, server, mob, hand, stack)
     if done:
         from world.vibrations import post
@@ -116,6 +116,49 @@ async def _use_on_wolf(conn, server, mob, hand: int, stack) -> bool:
     return owned
 
 
+async def _use_on_cat(conn, server, mob, hand: int, stack) -> bool:
+    """Cat.mobInteract and Ocelot.mobInteract"""
+    from world import cat, wolf
+    from world.food import food_of
+    from world.workstations import dye_color
+    item = stack.item_id if stack is not None else ""
+    food = animals.is_food(mob, item)
+    if mob.mob_type == "ocelot":
+        if (food and not mob.cat.trusting and mob.tempted
+                and mob.distance_squared_to(conn.x, conn.y, conn.z) < 9.0):
+            await _consume(conn, server, hand)
+            cat.try_to_trust(mob, server)
+            await _swing(conn, server, hand)
+            return True
+        return stack is not None and await _use(conn, server, mob, hand, stack)
+    if not mob.tame and food:
+        await _consume(conn, server, hand)
+        await _eating_sound(server, mob)
+        wolf.try_to_tame(mob, conn, server)
+        mob.persistent = True
+        await _swing(conn, server, hand)
+        return True
+    owned = mob.tame and wolf.is_owner(mob, conn)
+    color = dye_color(item) if owned and stack is not None else None
+    if color is not None and color != mob.collar:
+        mob.collar = color
+        await _consume(conn, server, hand)
+    elif owned and food and mob.health < mob.max_health:
+        await _consume(conn, server, hand)
+        await _eating_sound(server, mob)
+        mob.set_health(mob.health + (food_of(item) or {}).get("nutrition", 1.0))
+    elif stack is not None and await _use(conn, server, mob, hand, stack):
+        return True
+    elif owned:
+        wolf.toggle_sitting(mob)
+        return True
+    else:
+        return False
+    mob.persistent = True
+    await _swing(conn, server, hand)
+    return True
+
+
 async def _use_on_horse(conn, server, mob, hand: int, stack) -> bool:
     """Horse.mobInteract, AbstractChestedHorse.mobInteract and AbstractHorse.mobInteract"""
     from world import horse, riding
@@ -180,6 +223,8 @@ async def _eating_sound(server, mob) -> None:
         await animals.play_sound(server, mob, sound(mob, "eat"), 1.0, _rng.uniform(0.8, 1.2))
     elif mob.fox is not None:
         await animals.play_sound(server, mob, "entity.fox.eat")
+    elif mob.mob_type == "cat":
+        await animals.play_sound(server, mob, "entity.cat.eat")
 
 
 async def _shear(conn, server, mob, hand: int, stack) -> bool:

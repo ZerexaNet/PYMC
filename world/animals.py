@@ -3,7 +3,8 @@
 AgeableMob, Animal, BreedGoal, TemptGoal, FollowParentGoal, EatBlockGoal and Chicken.aiStep. ``tick`` runs for every
 living animal, ``goals`` decides the movement when one of these goals is active; otherwise the usual AI (native or
 Python) runs. Rabbits, wolves and horses have more goals: world/rabbit.py, world/wolf.py, world/horse.py,
-world/polar_bear.py, world/goat.py, world/fox.py, world/llama.py.
+world/polar_bear.py, world/goat.py, world/fox.py, world/llama.py,
+world/cat.py.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import uuid
 from dataclasses import dataclass
 from functools import lru_cache
 
-from . import fox, goat, horse, llama, mooshroom, rabbit, wolf
+from . import cat, fox, goat, horse, llama, mooshroom, rabbit, wolf
 
 BABY_AGE = -24000               # AgeableMob.BABY_START_AGE
 BREED_COOLDOWN = 6000
@@ -43,6 +44,8 @@ SPECIES = {
     # their babies do not follow the parents, and wolves only beg
     "rabbit": Species("rabbit_food", rabbit.factor(1.0), 0.0, breed_speed=rabbit.factor(0.8)),
     "wolf": Species("wolf_food", 0.0, 0.0),
+    "cat": Species("cat_food", cat.CREEP, 0.0, breed_speed=cat.WALK),
+    "ocelot": Species("ocelot_food", cat.CREEP, 0.0, breed_speed=cat.WALK),
     "polar_bear": Species("", 0.0, 1.25 * 1.25),
     "goat": Species("goat_food", goat.WALK, goat.WALK),
     "fox": Species("fox_food", 0.0, 1.25 * 1.25),           # food does not tempt them
@@ -99,12 +102,12 @@ def fall_in_love(mob, player, server) -> None:
 
 
 def finalize_spawn(mob, rng, group: dict, server=None) -> None:
-    """AgeableMob.finalizeSpawn: from the second animal of a group on, 1 in 20 is a baby (every rabbit and polar bear,
+    """AgeableMob.finalizeSpawn: from the second animal of a group on, 1 in 20 is a baby (every rabbit, ocelot and polar bear,
     no wolf, 1 in 5 donkeys; of the foxes every one from the third on). Sheep.finalizeSpawn: the colour of a sheep that did not come from breeding or from saved data. See spawning.finalize_spawn."""
     if mob.goat is not None:
         goat.finalize_spawn(mob, rng)
     if mob.animal is not None:
-        chance = {"rabbit": 1.0, "polar_bear": 1.0, "wolf": -1.0, "donkey": 0.2, "mule": 0.2}.get(mob.mob_type, 0.05)
+        chance = {"rabbit": 1.0, "polar_bear": 1.0, "ocelot": 1.0, "wolf": -1.0, "donkey": 0.2, "mule": 0.2}.get(mob.mob_type, 0.05)
         if mob.fox is not None:
             chance = 1.0 if group.get("animals", 0) > 1 else -1.0
         if group.get("animals", 0) > 0 and rng.random() <= chance:
@@ -114,6 +117,8 @@ def finalize_spawn(mob, rng, group: dict, server=None) -> None:
         horse.finalize_spawn(mob, rng, group)
     if mob.fox is not None:
         fox.finalize_spawn(mob, rng, group, server)
+    if mob.cat is not None:
+        cat.finalize_spawn(mob, rng, server)
     if mob.mob_type == "rabbit":
         mob.coat = group.setdefault("coat", rabbit.random_coat(mob, server, rng))
     if mob.mob_type == "wolf":
@@ -182,7 +187,7 @@ def goals(mob, server) -> bool:
 
 
 PANIC_SPEED = {"pig": 1.25, "cow": 2.0, "mooshroom": 2.0, "polar_bear": 4.0, "goat": 4.0, "fox": 2.2 * 2.2, "sheep": 1.25,
-               "chicken": 1.4, "rabbit": rabbit.factor(2.2), "wolf": 1.5 * 1.5, **dict.fromkeys(horse.KINDS, horse.factor(1.2)),
+               "chicken": 1.4, "rabbit": rabbit.factor(2.2), "wolf": 1.5 * 1.5, "cat": 1.5 * 1.5, **dict.fromkeys(horse.KINDS, horse.factor(1.2)),
                "trader_llama": horse.factor(2.0)}
 
 
@@ -236,7 +241,8 @@ def _mates(mob, server) -> list:
             return [other for kind in ("llama", "trader_llama") if mob.mob_type in ("llama", kind)
                     for other in found.get(kind, ()) if horse.can_mate(mob, other)]
         return [other for kind in ("horse", "donkey") for other in found.get(kind, ()) if horse.can_mate(mob, other)]
-    return [other for other in _others(mob, server) if mob.mob_type != "wolf" or wolf.can_mate(mob, other)]
+    return [other for other in _others(mob, server)
+            if mob.mob_type not in ("wolf", "cat") or wolf.can_mate(mob, other)]
 
 
 def _breed(mob, server) -> bool:
@@ -295,12 +301,13 @@ def offspring(mob, partner, server):
         child.coat = _rng.choice((mob.coat, partner.coat))
     elif mob.mob_type == "rabbit":
         child.coat = rabbit.child_coat(mob, partner, server)
-    elif mob.mob_type == "wolf":                    # Wolf.getBreedOffspring
+    elif mob.mob_type in ("wolf", "cat"):           # getBreedOffspring
         child.coat = _rng.choice((mob.coat, partner.coat))
         if mob.tame:
             child.tame, child.owner, child.collar = True, mob.owner, _rng.choice((mob.collar, partner.collar))
-            child.attributes.set_base("generic.max_health", wolf.TAME_HEALTH)
-            child.set_health(wolf.TAME_HEALTH)
+            if mob.mob_type == "wolf":
+                child.attributes.set_base("generic.max_health", wolf.TAME_HEALTH)
+                child.set_health(wolf.TAME_HEALTH)
     set_age(child, BABY_AGE)
     return child
 
@@ -353,7 +360,7 @@ def _tempt(mob, server) -> bool:
         if mob.tempted:
             mob.tempted, mob.calm_down = False, 100
         return False
-    mob.tempted = True
+    mob.tempted = best
     _walk_to(mob, best, mob.animal.tempt_speed, 6.25, server)
     return True
 

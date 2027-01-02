@@ -122,9 +122,10 @@ def _entity_is(ctx, entity, predicate: dict) -> bool:
     point = (entity.x, entity.y, entity.z)
 
     def own(wanted) -> bool:                        # EntitySubPredicate
-        if set(wanted) != {"type", "variant"} or wanted["type"] != "minecraft:wolf":
+        if set(wanted) != {"type", "variant"} or wanted["type"] not in ("minecraft:wolf", "minecraft:cat"):
             raise Unsupported("type_specific")
-        return getattr(entity, "mob_type", None) == "wolf" and "minecraft:" + entity.coat == wanted["variant"]
+        return ("minecraft:" + str(getattr(entity, "mob_type", None)) == wanted["type"]
+                and "minecraft:" + entity.coat == wanted["variant"])
     return _check(predicate, {
         "type": kind, "type_specific": own, "distance": distance, "equipment": equipment,
         "location": lambda location: _location_is(ctx, point, location),
