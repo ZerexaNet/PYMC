@@ -97,7 +97,7 @@ async def _send_generic_entity_spawn(conn: Connection, entity):
         from world.arrows import build_data
         await conn.send_packet(get_clientbound_packet(767, "entity_metadata"), build_data(entity))
 
-    if entity.kind == "minecart" and getattr(entity, "passenger", None) is not None:
+    if getattr(entity, "passenger", None) is not None:
         from protocol.packet_map import get_clientbound_packet
         pid = get_clientbound_packet(conn.protocol_version, "set_passengers")
         if pid is not None:
@@ -265,10 +265,10 @@ async def broadcast_teleport(server, entity):
 
 async def sync_quick_mobs(server, tick_count: int):
     """A jump is about as long as the pause between two regular updates: send slimes and rabbits in the air every 3
-    ticks, and running wolves."""
+    ticks, and running wolves and horses with a rider."""
     if tick_count % 3 == 0:
         for mob in server.entity_manager.of_kind("mob"):
-            if (mob.airborne or (mob.mob_type == "rabbit" and mob.hop_wait > 7)
+            if (mob.airborne or mob.passenger is not None or (mob.mob_type == "rabbit" and mob.hop_wait > 7)
                     or (mob.mob_type == "wolf" and (abs(mob.vx) > 0.05 or abs(mob.vz) > 0.05))):
                 await broadcast_teleport(server, mob)
 

@@ -123,6 +123,9 @@ def _command(manager, name, func, permission, usage="", aliases=None,
 async def teleport(server, target, x: float, y: float, z: float,
                    yaw: float | None = None, pitch: float | None = None) -> None:
     """Move a player or entity and synchronise everyone who can see it."""
+    if getattr(target, "vehicle", None) is not None and _is_player(target):
+        from world.riding import get_off
+        await get_off(target, server, move=False)
     target.x, target.y, target.z = float(x), float(y), float(z)
     if yaw is not None:
         target.yaw = float(yaw)

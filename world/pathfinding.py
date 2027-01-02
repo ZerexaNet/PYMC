@@ -15,7 +15,7 @@ from functools import lru_cache
 from itertools import count
 
 from .block_shapes import _boxes_by_state
-from .mob_physics import JUMP, SINKS, STEP, collisions, width_of
+from .mob_physics import JUMP, SINKS, collisions, step_of, width_of
 
 (BLOCKED, OPEN, WALKABLE, WALKABLE_DOOR, TRAPDOOR, POWDER_SNOW, DANGER_POWDER_SNOW, FENCE, LAVA, WATER, WATER_BORDER, RAIL,
  UNPASSABLE_RAIL, DANGER_FIRE, DAMAGE_FIRE, DANGER_OTHER, DAMAGE_OTHER, DOOR_OPEN, DOOR_WOOD_CLOSED, DOOR_IRON_CLOSED,
@@ -530,7 +530,7 @@ def follow(mob, speed: float) -> bool:
         pace = min(distance, speed * (0.2 if mob.in_water else 1.0))
         mob.vx, mob.vz = dx / distance * pace, dz / distance * pace
         mob.yaw = math.degrees(math.atan2(-dx, dz))
-    if mob.on_ground and ground - mob.y > STEP and distance < math.sqrt(max(1.0, width_of(mob))):
+    if mob.on_ground and ground - mob.y > step_of(mob) and distance < math.sqrt(max(1.0, width_of(mob))):
         mob.vy, nav.jumping, mob.support = JUMP, True, None
     return True
 
@@ -587,6 +587,6 @@ def stroll(mob, server) -> None:
         else:
             mob.target_x = None
         nav.stroll_to = None if mob.target_x is None else (mob.target_x, mob.target_z)
-    if mob.target_x is None or not follow(mob, min(0.2, float(mob.profile.get("speed", 0.05)))):
+    if mob.target_x is None or not follow(mob, min(0.2, float(mob.profile.get("speed", 0.05)) * mob.profile.get("stroll", 1.0))):
         mob.target_x = mob.target_y = mob.target_z = None
         nav.stop()

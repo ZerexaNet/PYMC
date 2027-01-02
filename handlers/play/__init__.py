@@ -307,6 +307,9 @@ async def handle_play(conn: Connection, packet_id: int, payload: bytes,
         await _handle_interact(conn, payload, server)
     elif name == "steer_vehicle":
         await _handle_steer_vehicle(conn, payload, server)
+    elif name == "vehicle_move":
+        from world.riding import handle_move_vehicle
+        await handle_move_vehicle(conn, payload, server)
     elif name == "enchant_item":
         from world.enchanting_window import handle_enchant_button
         await handle_enchant_button(conn, payload, server)
@@ -410,13 +413,8 @@ async def _handle_steer_vehicle(conn: Connection, payload: bytes, server):
     flags = payload[8]
     conn.vehicle_input = (forward, sideways)
     if flags & 0x02:
-        from world.minecart import dismount
-        from handlers.play.entities import broadcast_passengers
-        cart = dismount(conn, server)
-        if cart is not None:
-            await broadcast_passengers(server, cart)
-            from commands.vanilla.essentials import teleport
-            await teleport(server, conn, cart.x, cart.y + 0.7, cart.z)
+        from world.riding import get_off
+        await get_off(conn, server)
 
 
 async def _handle_entity_action(conn: Connection, payload: bytes, server):
@@ -432,6 +430,14 @@ async def _handle_entity_action(conn: Connection, payload: bytes, server):
         conn.sprinting = True
     elif action == 4:
         conn.sprinting = False
+    elif action == 5:                               # START_RIDING_JUMP
+        from world.riding import start_jump
+        start_jump(conn, read_varint(payload, offset)[0], server)
+        return
+    elif action == 7:                               # OPEN_INVENTORY: the inventory key on a horse
+        from world.riding import open_menu
+        await open_menu(conn, server, getattr(conn, "vehicle", None))
+        return
     else:
         return
     from handlers.play.players import broadcast_player_metadata

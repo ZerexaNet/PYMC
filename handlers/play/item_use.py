@@ -273,12 +273,6 @@ async def _chorus_teleport(conn, server) -> None:
         landing = landing_y(server, x, y, z)
         if landing is None:
             continue
-        if getattr(conn, "vehicle", None) is not None:
-            from handlers.play.entities import broadcast_passengers
-            from world.minecart import dismount
-            cart = dismount(conn, server)
-            if cart is not None:
-                await broadcast_passengers(server, cart)
         old = (conn.x, conn.y, conn.z)
         from commands.vanilla.essentials import teleport
         await teleport(server, conn, x, landing, z)

@@ -240,9 +240,12 @@ def payload(mob) -> bytes:
     from protocol.data_types import write_varint
     from .inventory import encode_slot_entry
     out = bytearray(write_varint(mob.entity_id))
-    for slot in range(SLOTS):
-        out.append(slot | (0x80 if slot < SLOTS - 1 else 0))
-        out += encode_slot_entry(mob.equipment[slot])
+    worn = list(mob.equipment)
+    if mob.saddlebags is not None:
+        worn.append(mob.saddlebags.items[1])        # EquipmentSlot.BODY
+    for slot, stack in enumerate(worn):
+        out.append(slot | (0x80 if slot < len(worn) - 1 else 0))
+        out += encode_slot_entry(stack)
     return bytes(out)
 
 

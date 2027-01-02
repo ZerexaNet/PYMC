@@ -34,9 +34,10 @@ async def _consume(conn, server, hand: int) -> None:
 async def interact(conn, server, mob, hand: int) -> bool:
     """True when the click did something."""
     stack = _held(conn, hand)
-    if mob.health <= 0 or (stack is None and mob.mob_type != "wolf"):
+    if mob.health <= 0 or (stack is None and mob.mob_type != "wolf" and mob.saddlebags is None):
         return False
-    done = await (_use_on_wolf if mob.mob_type == "wolf" else _use)(conn, server, mob, hand, stack)
+    use = _use_on_wolf if mob.mob_type == "wolf" else _use_on_horse if mob.saddlebags is not None else _use
+    done = await use(conn, server, mob, hand, stack)
     if done:
         from world.vibrations import post
         post(server, "entity_interact", (mob.x, mob.y, mob.z), conn)
@@ -97,6 +98,42 @@ async def _use_on_wolf(conn, server, mob, hand: int, stack) -> bool:
     if owned:
         wolf.toggle_sitting(mob)
     return owned
+
+
+async def _use_on_horse(conn, server, mob, hand: int, stack) -> bool:
+    """Horse.mobInteract, AbstractChestedHorse.mobInteract and AbstractHorse.mobInteract"""
+    from world import horse, riding
+    from world.inventory import ItemStack
+    item = stack.item_id if stack is not None else ""
+    opens = mob.age >= 0 and mob.tame and getattr(conn, "sneaking", False)
+    if item.endswith("_spawn_egg"):
+        return await _use(conn, server, mob, hand, stack)
+    if mob.passenger is None and not opens and stack is not None:
+        if animals.is_food(mob, item):
+            if not horse.eat(mob, item, conn, server):
+                return False
+            await _consume(conn, server, hand)
+            await _swing(conn, server, hand)
+            return True
+        if not mob.tame:
+            horse.make_mad(mob, server)
+            return True
+        if mob.mob_type in horse.CHESTED and item == "minecraft:chest" and not horse.chested(mob):
+            horse.set_chest(mob, True)
+            await animals.play_sound(server, mob, f"entity.{mob.mob_type}.chest", 1.0,
+                                     (_rng.random() - _rng.random()) * 0.2 + 1.0)
+            await _consume(conn, server, hand)
+            return True
+    if mob.passenger is not None or mob.age < 0:
+        return stack is not None and await _use(conn, server, mob, hand, stack)
+    if opens:
+        return await riding.open_menu(conn, server, mob)
+    for slot in (horse.SADDLE, horse.ARMOR) if mob.tame and stack is not None else ():
+        if horse.may_place(mob.saddlebags, slot, item) and horse.stack_in(mob, slot) is None:
+            mob.saddlebags.items[slot] = ItemStack(item, 1, stack.damage, dict(stack.nbt or {}))
+            await _consume(conn, server, hand)
+            return True
+    return await riding.get_on(mob, conn, server)
 
 
 async def _swing(conn, server, hand: int) -> None:

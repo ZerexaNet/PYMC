@@ -420,9 +420,11 @@ def _click_shift(conn, window_id: int, location):
             inv.state_id += 1
             return
         from .workstations import is_workstation, quick_move_slots
-        if opened[0] == 'block' and is_workstation(opened[1]):
-            # StonecutterMenu / GrindstoneMenu / ItemCombinerMenu.quickMoveStack
-            targets = quick_move_slots(opened[1], item)
+        is_horse = getattr(opened[1], 'type', '') == 'horse'
+        if opened[0] == 'block' and (is_horse or is_workstation(opened[1])):
+            # StonecutterMenu / GrindstoneMenu / ItemCombinerMenu / HorseInventoryMenu.quickMoveStack
+            from .horse import quick_move_slots as horse_slots
+            targets = (horse_slots if is_horse else quick_move_slots)(opened[1], item)
             if targets is None:
                 order = list(range(0, 9)) if 9 <= idx <= 35 else list(range(9, 36))
                 _write_window_slot(conn, location, None)

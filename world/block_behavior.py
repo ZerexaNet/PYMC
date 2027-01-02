@@ -1224,6 +1224,9 @@ def container_may_place(container, slot: int, item_id: str) -> bool:
     Beacons: BeaconMenu.PaymentSlot takes beacon_payment_items only."""
     if getattr(container, "type", "") == "shulker_box":
         return not item_id.endswith("shulker_box")
+    if getattr(container, "type", "") == "horse":
+        from .horse import may_place
+        return may_place(container, slot, item_id)
     if getattr(container, "type", "") == "beacon":
         from .beacon import is_payment
         return is_payment(item_id)
@@ -1238,7 +1241,8 @@ def container_may_place(container, slot: int, item_id: str) -> bool:
 
 def container_slot_limit(container, slot: int) -> int:
     """Slot.getMaxStackSize: 64 unless the slot holds fewer (BeaconMenu.PaymentSlot: 1)."""
-    return 1 if getattr(container, "type", "") == "beacon" else 64
+    kind = getattr(container, "type", "")
+    return 1 if kind == "beacon" or (kind == "horse" and slot < 2) else 64
 
 
 def brewing_can_place(container, slot: int, item_id: str) -> bool:

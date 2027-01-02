@@ -2,7 +2,7 @@
 
 Entity.saveWithoutId and load, LivingEntity, Mob and the subclasses add their own fields. PyMC acts on the fields
 handled in ``save_mob`` and ``load_mob``; the ones in ``_KEPT`` are remembered and saved again, but do nothing yet
-(saddles, ...). Like in vanilla, unknown fields are dropped.
+(the saddle of a pig, ...). Like in vanilla, unknown fields are dropped.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import uuid
 
 from protocol.nbt import NbtByte, NbtDouble, NbtFloat, NbtIntArray, NbtShort
 
-from . import mob_equipment
+from . import horse, mob_equipment
 from .monsters import ZOMBIES, set_baby
 from .rabbit import COATS
 from .slime import set_size
@@ -36,6 +36,7 @@ _KEPT = {
     "sheep": {},
     "rabbit": {},
     "wolf": {},
+    "horse": {}, "donkey": {}, "mule": {},
     "chicken": {"IsChickenJockey": NbtByte(0)},
     "zombie": {"CanBreakDoors": NbtByte(0), "InWaterTime": -1, "DrownedConversionTime": -1},
     "skeleton": {"StrayConversionTime": -1},
@@ -188,6 +189,8 @@ def save_mob(mob, tag: dict) -> dict:
                    variant="minecraft:" + mob.coat, AngerTime=mob.anger_ticks)
         if mob.angry_at is not None:
             tag["AngryAt"] = uuid_to_nbt(mob.angry_at)
+    if mob.saddlebags is not None:
+        horse.save(mob, tag)
     if mob.mob_type == "sheep":
         tag["Sheared"] = _flag(mob.sheared)
         tag["Color"] = NbtByte(_DYES.index(mob.color))
@@ -273,6 +276,8 @@ def load_mob(mob, tag: dict) -> None:
             color = int(number(tag["CollarColor"]))
             mob.collar = _DYES[color] if 0 <= color < 16 else "white"
         mob.anger_ticks, mob.angry_at = _as_type(tag.get("AngerTime"), 0), uuid_from_nbt(tag.get("AngryAt"))
+    if mob.saddlebags is not None:
+        horse.load(mob, tag)
     if mob.mob_type == "sheep":
         mob.sheared = bool(number(tag.get("Sheared")))
         color = int(number(tag.get("Color")))

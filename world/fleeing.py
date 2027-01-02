@@ -50,6 +50,19 @@ def place_away(mob, server, x: float, z: float) -> tuple | None:
     return None
 
 
+def place_near(mob, server, flat: int, high: int, rng=_rng) -> tuple | None:
+    """DefaultRandomPos.getPos: a random place to stand on, not further than this"""
+    from . import pathfinding as pf
+    view = pf.view_of(server)
+    for _ in range(10):
+        x, z = mob.x + rng.randint(-flat, flat), mob.z + rng.randint(-flat, flat)
+        y = pf.settle(view, math.floor(x), math.floor(mob.y + 0.5), math.floor(z))
+        if (math.hypot(x - mob.x, z - mob.z) >= 1.0 and abs(y - mob.y) <= high + 0.5
+                and view.walk(math.floor(x), y, math.floor(z)) == pf.WALKABLE):
+            return x, y, z
+    return None
+
+
 def avoid(mob, server, enemies, walks: float, sprints: float) -> bool:
     """``enemies``: a function with the nearest one it runs from, or None. ``walks``, ``sprints``: its speeds further and nearer than 7
     blocks. True while it runs."""

@@ -130,6 +130,9 @@ def was_hurt(mob, server, attacker) -> None:
     if not hasattr(attacker, "inventory_obj"):
         attacker = None
     if getattr(mob, "animal", None) is not None:
+        if mob.saddlebags is not None and random.randrange(3) == 0:
+            from .horse import rear
+            rear(mob)
         mob.panic_ticks = 40                        # LivingEntity.getLastDamageSource forgets it after 40 ticks
     elif getattr(mob, "mob_type", None) == "enderman":
         from .enderman import hurt

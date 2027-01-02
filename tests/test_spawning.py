@@ -172,7 +172,7 @@ class CycleTests(unittest.TestCase):
             server.entity_manager.mobs.clear()
         self.assertTrue(any(len(group) > 1 for group in groups))
         for group in groups:
-            self.assertLessEqual(len(group), sp.MAX_CLUSTER)
+            self.assertLessEqual(len(group), sp.MAX_CLUSTER.get(group[0].mob_type, 4))
             self.assertLessEqual(max(math.dist((a.x, a.z), (group[0].x, group[0].z)) for a in group), 60)
 
     def test_monsters_spawn_in_a_cave_by_day(self):
