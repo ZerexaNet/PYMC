@@ -154,9 +154,75 @@ class Riding(Base):
         self.a.run(riding.get_on(mob, conn, self.server))
         with mock.patch("handlers.play.join._damage_player", new=mock.AsyncMock()) as hurt:
             for y in (72.0, 68.0, 65.0, 64.0):
+                self.manager.tick_stamp += 1
                 self.steer(conn, 2.5, y, 0.5)
         self.assertEqual(mob.health, 17.0)                      # (11 - 6) * 0.5: the last tick does not count
         self.assertEqual(hurt.await_args.args[1], 3.0)
+
+    def test_one_long_move_to_the_ground_is_a_fall(self):
+        conn = self.player()
+        mob = self.horse(owner=conn, saddle=True)
+        mob.y = 73.9
+        mob.on_ground = False
+        self.a.run(riding.get_on(mob, conn, self.server))
+        with mock.patch("handlers.play.join._damage_player", new=mock.AsyncMock()):
+            self.steer(conn, 2.5, 64.0, 0.5)
+        self.assertEqual(mob.health, 18.0)                      # (8.9 - 6) * 0.5
+
+    def test_no_way_through_floors_and_ceilings(self):
+        conn = self.player()
+        mob = self.horse(owner=conn, saddle=True)
+        self.click(conn, mob)
+        air = self.server.get_block_at
+        with mock.patch.object(self.server, "get_block_at", lambda x, y, z: 0 if 58 <= y < 63 else 1 if y == 68 else air(x, y, z)):
+            for y in (59.0, 69.0):
+                self.manager.tick_stamp += 1
+                self.steer(conn, 2.5, y, 0.5)
+                self.assertEqual(mob.y, 64.0)
+        self.assertEqual(len(self.packets(conn, MOVE_VEHICLE)), 2)
+
+    def test_many_moves_in_one_tick_count_together(self):
+        conn = self.player()
+        mob = self.horse(owner=conn, saddle=True)
+        self.click(conn, mob)
+        for k in range(1, 21):
+            self.steer(conn, 2.5 + 4.0 * k, 64.0, 0.5)
+        self.assertEqual(mob.x, 10.5)
+        from world import mob_physics
+        with mock.patch.object(mob_physics, "collide", side_effect=AssertionError):
+            self.steer(conn, 10.6, 64.0, 0.5)
+        self.manager.tick_stamp += 1
+        self.steer(conn, 14.5, 64.0, 0.5)
+        self.assertEqual(mob.x, 14.5)
+
+    def test_a_saddled_wild_horse_still_throws_its_rider_off(self):
+        conn = self.player()
+        mob = self.horse(saddle=True)
+        mob.ai_enabled = True
+        self.a.run(riding.get_on(mob, conn, self.server))
+        self.assertTrue(mob.steered)                            # AbstractHorse.getControllingPassenger
+        with mock.patch.object(horse._rng, "randrange", lambda *n: 0 if n[0] == 25 else n[0] - 1):
+            self.tick(4)
+        self.assertEqual((conn.vehicle, mob.passenger, mob.temper), (None, None, 5))
+
+    def test_nothing_is_left_in_the_menu_of_a_dead_horse(self):
+        from handlers.play.combat import damage_mob
+        from world.inventory_interactions import _click_basic, _click_shift
+        conn = self.player()
+        mob = self.horse(owner=conn, saddle=True)
+        conn.sneaking = True
+        self.click(conn, mob)
+        window = conn._open_window_id
+        conn.inventory_obj.set_slot(3, ItemStack("minecraft:iron_horse_armor", 1))
+        self.assertTrue(damage_mob(self.server, mob, 100.0))
+        _click_basic(conn, ("block", 0), 0)
+        _click_shift(conn, window, ("player", 3))
+        self.assertIsNone(conn.inventory_obj.carried_item)
+        self.assertEqual(conn.inventory_obj.get_slot(3).count, 1)
+        self.assertEqual([item for item in self.items() if item[0] == "saddle"], [("saddle", 1)])
+        self.tick()
+        self.assertIsNone(conn._open_window_id)
+        self.assertFalse(self.a.run(riding.open_menu(conn, self.server, mob)))
 
     def test_the_rider_falls_off_a_dead_horse(self):
         from handlers.play.combat import damage_mob
@@ -354,6 +420,10 @@ class Care(Base):
         copy = self.mob("horse")
         load_mob(copy, save(mob))
         self.assertEqual((copy.coat, copy.temper, copy.tame, copy.owner, copy.worn), (515, 40, True, mob.owner, horse._worn(mob)))
+        tag = save(mob)
+        tag["body_armor_item"] = {"id": "minecraft:stone", "count": 1}
+        load_mob(copy := self.mob("horse"), tag)
+        self.assertIsNone(copy.saddlebags.items[1])
         mule = self.horse("mule", owner=conn)
         horse.set_chest(mule, True)
         mule.saddlebags.items[4] = ItemStack("minecraft:dirt", 3)
