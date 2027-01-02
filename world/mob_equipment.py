@@ -1,7 +1,7 @@
 """What mobs hold and wear (Mob, 1.21.1): slots, spawning with equipment, NBT, the clients' view and drops.
 
 ``mob.equipment`` holds six items or None in the order of the Set Equipment packet: main hand, off hand, feet, legs,
-chest, head. Change it with ``set_item``. Mobs do not pick up items yet.
+chest, head. Change it with ``set_item``. Of the mobs only foxes pick up items (world/fox.py).
 """
 
 from __future__ import annotations

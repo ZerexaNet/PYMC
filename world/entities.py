@@ -4,7 +4,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from . import (animals, enderman, goat, horse, hunting, mob_equipment, mob_physics, monsters, pathfinding, polar_bear, rabbit,
+from . import (animals, enderman, fox, goat, horse, hunting, mob_equipment, mob_physics, monsters, pathfinding, polar_bear, rabbit,
                skeleton, slime, wolf)
 from .blocks import AIR, WATER, LAVA, FIRE, SOUL_FIRE, POWDER_SNOW, POWDER_SNOW_CAULDRON
 
@@ -122,6 +122,9 @@ MOB_PROFILES["polar_bear"] = {
 MOB_PROFILES["goat"] = {
     "category": "passive", "health": 10.0, "speed": 0.0863, "wander_interval": 60, "look_range": 6.0, "height": 1.3,
     "attack_damage": 2.0, "drops": [], "xp": (1, 3)}
+MOB_PROFILES["fox"] = {
+    "category": "passive", "health": 10.0, "speed": 0.194, "wander_interval": 120, "look_range": 24.0, "height": 0.7,
+    "follow_range": 32.0, "attack_damage": 2.0, "drops": [], "xp": (1, 3)}
 MOB_PROFILES["horse"] = {                          # world/horse.py: its speed counts twice, like in vanilla
     "category": "passive", "health": 53.0, "speed": 0.108, "stroll": 0.49, "wander_interval": 120, "look_range": 6.0,
     "height": 1.6, "drops": [("minecraft:leather", 0, 2)], "xp": (1, 3)}
@@ -134,7 +137,7 @@ MOB_PROFILES["bogged"] = MOB_PROFILES["skeleton"] | {"health": 16.0}
 
 _OWN_AI = ({"slime": slime.goals, "enderman": enderman.goals, "creeper": hunting.goals, "spider": hunting.goals,
             "rabbit": rabbit.goals, "wolf": wolf.goals, "polar_bear": polar_bear.goals,
-            "goat": goat.goals}
+            "goat": goat.goals, "fox": fox.goals}
            | dict.fromkeys(horse.KINDS, horse.goals)
            | dict.fromkeys(monsters.ZOMBIES, hunting.goals) | dict.fromkeys(monsters.SKELETONS, skeleton.goals))
 
@@ -323,7 +326,7 @@ class MobEntity(Entity):
         self.nav = pathfinding.Navigation()
         self.flees_from = self.flees_to = None      # world/fleeing.py
         # rabbits and wolves: what the fur looks like
-        self.coat = {"rabbit": "brown", "wolf": "pale", "horse": 0, "mooshroom": "red"}.get(mob_type)
+        self.coat = {"rabbit": "brown", "wolf": "pale", "horse": 0, "mooshroom": "red", "fox": "red"}.get(mob_type)
         self.hop_speed = self.hop_power = 0.0
         self.hop_wait, self.raid_wait, self.raid_ticks = 0, random.randrange(400), 0
         self.more_carrots, self.field = 0, None
@@ -335,6 +338,7 @@ class MobEntity(Entity):
         self.stew = None                            # mooshrooms: the effect in the next bowl
         self.standing, self.warned = False, 0       # polar bears
         self.goat = goat.Goat() if mob_type == "goat" else None
+        self.fox = fox.Fox() if mob_type == "fox" else None
         # horses; the counters are ticks, 0: no
         self.saddlebags = horse.Saddlebags(mob_type) if mob_type in horse.KINDS else None
         self.passenger = None                       # a player: world/riding.py
@@ -394,6 +398,8 @@ class MobEntity(Entity):
             return ((17, "bool", self.standing),)
         if self.goat is not None:
             return goat.own_data(self)
+        if self.fox is not None:
+            return fox.own_data(self)
         if self.saddlebags is not None:
             return ((17, "byte", horse.flags(self)),
                     (18, "int", self.coat) if self.mob_type == "horse" else (18, "bool", horse.chested(self)))

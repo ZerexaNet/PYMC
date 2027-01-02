@@ -13,7 +13,7 @@ import uuid
 
 from protocol.nbt import NbtByte, NbtDouble, NbtFloat, NbtIntArray, NbtShort
 
-from . import goat, horse, mob_equipment, mooshroom
+from . import fox, goat, horse, mob_equipment, mooshroom
 from .monsters import ZOMBIES, set_baby
 from .rabbit import COATS
 from .slime import set_size
@@ -36,7 +36,7 @@ _KEPT = {
     "sheep": {},
     "rabbit": {},
     "wolf": {},
-    "mooshroom": {}, "polar_bear": {}, "goat": {},
+    "mooshroom": {}, "polar_bear": {}, "goat": {}, "fox": {"CanPickUpLoot": NbtByte(1)},
     "horse": {}, "donkey": {}, "mule": {},
     "chicken": {"IsChickenJockey": NbtByte(0)},
     "zombie": {"CanBreakDoors": NbtByte(0), "InWaterTime": -1, "DrownedConversionTime": -1},
@@ -196,6 +196,8 @@ def save_mob(mob, tag: dict) -> dict:
         mooshroom.save(mob, tag)
     if mob.goat is not None:
         goat.save(mob, tag)
+    if mob.fox is not None:
+        fox.save(mob, tag)
     if mob.saddlebags is not None:
         horse.save(mob, tag)
     if mob.mob_type == "sheep":
@@ -288,6 +290,8 @@ def load_mob(mob, tag: dict) -> None:
         mooshroom.load(mob, tag)
     if mob.goat is not None:
         goat.load(mob, tag)
+    if mob.fox is not None:
+        fox.load(mob, tag)
     if mob.saddlebags is not None:
         horse.load(mob, tag)
     if mob.mob_type == "sheep":

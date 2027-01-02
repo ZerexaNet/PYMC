@@ -1,4 +1,4 @@
-"""Polar bears: they leave players alone unless a cub is near or somebody hit one (vanilla 1.21.1 PolarBear)."""
+"""Polar bears: they leave players alone unless a cub is near or somebody hit one, and hunt foxes (vanilla 1.21.1 PolarBear)."""
 
 from __future__ import annotations
 
@@ -25,16 +25,21 @@ def hurt(mob, server, attacker) -> None:
 def _choose(mob, server) -> None:
     from .enderman import _attackable
     from .fleeing import mobs_by_type, nearest_seen
-    if (mob.age_ticks + mob.entity_id) % 2 or mob.age < 0:
+    if (mob.age_ticks + mob.entity_id) % 2:
         return
-    if mob.prey_why > CUBS and not _rng.randrange(10):
+    if mob.age >= 0 and mob.prey_why > CUBS and not _rng.randrange(10):
         player = nearest_seen(mob, [p for p in server.get_online_players() if _attackable(p)], CUB_REACH, server)
         if player is not None and any(
                 other.age < 0 and abs(other.x - mob.x) <= 8.0 and abs(other.y - mob.y) <= 4.0
                 and abs(other.z - mob.z) <= 8.0 for other in mobs_by_type(server).get("polar_bear", ())):
             wolf.attack(mob, player, CUBS)
             return
-    wolf.find_angry_at(mob, server)
+    if mob.age >= 0:
+        wolf.find_angry_at(mob, server)
+    if mob.prey is None and not _rng.randrange(5):
+        fox = nearest_seen(mob, mobs_by_type(server).get("fox", ()), float(mob.profile["follow_range"]), server)
+        if fox is not None:
+            wolf.attack(mob, fox, wolf.HUNGRY)
 
 
 def _fight(mob, server) -> bool:
@@ -43,7 +48,7 @@ def _fight(mob, server) -> bool:
     from .mob_physics import width_of
     from .pathfinding import walk
     enemy = mob.prey
-    if enemy is None or not wolf.keeps_enemy(mob, server, {CUBS: FORGET_TICKS}, {CUBS: CUB_REACH}):
+    if enemy is None or not wolf.keeps_enemy(mob, server, {CUBS: FORGET_TICKS, wolf.HUNGRY: FORGET_TICKS}, {CUBS: CUB_REACH}):
         mob.standing = False
         return False
     if not walk(mob, server, enemy.x, enemy.y, enemy.z, float(mob.profile["speed"]) * CHASE):

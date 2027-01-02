@@ -356,6 +356,9 @@ def damage_mob(server, entity, amount: float, source=None, damage_type: str | No
         if item_name == "minecraft:tipped_arrow":       # set_potion in the tables of strays and bogged
             from world.inventory import ItemStack
             item.stack = ItemStack(item_name, count, 0, {"potion": {"stray": "slowness"}.get(entity.mob_type, "poison")})
+    if getattr(entity, "fox", None) is not None:
+        from world.fox import drop_held
+        drop_held(entity, server)
     equipped = bool(getattr(entity, "equipment", None))
     if equipped and getattr(entity, "age", 0) >= 0:
         from world.mob_equipment import drops as equipment_drops

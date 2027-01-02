@@ -3,7 +3,7 @@
 AgeableMob, Animal, BreedGoal, TemptGoal, FollowParentGoal, EatBlockGoal and Chicken.aiStep. ``tick`` runs for every
 living animal, ``goals`` decides the movement when one of these goals is active; otherwise the usual AI (native or
 Python) runs. Rabbits, wolves and horses have more goals: world/rabbit.py, world/wolf.py, world/horse.py,
-world/polar_bear.py, world/goat.py.
+world/polar_bear.py, world/goat.py, world/fox.py.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass
 from functools import lru_cache
 
-from . import goat, horse, mooshroom, rabbit, wolf
+from . import fox, goat, horse, mooshroom, rabbit, wolf
 
 BABY_AGE = -24000               # AgeableMob.BABY_START_AGE
 BREED_COOLDOWN = 6000
@@ -45,6 +45,7 @@ SPECIES = {
     "wolf": Species("wolf_food", 0.0, 0.0),
     "polar_bear": Species("", 0.0, 1.25 * 1.25),
     "goat": Species("goat_food", goat.WALK, goat.WALK),
+    "fox": Species("fox_food", 0.0, 1.25 * 1.25),           # food does not tempt them
 } | dict.fromkeys(horse.KINDS, Species("horse_food", horse.factor(1.25), 1.0, tempted_by="horse_tempt_items"))
 
 
@@ -98,16 +99,20 @@ def fall_in_love(mob, player, server) -> None:
 
 def finalize_spawn(mob, rng, group: dict, server=None) -> None:
     """AgeableMob.finalizeSpawn: from the second animal of a group on, 1 in 20 is a baby (every rabbit and polar bear,
-    no wolf, 1 in 5 donkeys). Sheep.finalizeSpawn: the colour of a sheep that did not come from breeding or from saved data. See spawning.finalize_spawn."""
+    no wolf, 1 in 5 donkeys; of the foxes every one from the third on). Sheep.finalizeSpawn: the colour of a sheep that did not come from breeding or from saved data. See spawning.finalize_spawn."""
     if mob.goat is not None:
         goat.finalize_spawn(mob, rng)
     if mob.animal is not None:
         chance = {"rabbit": 1.0, "polar_bear": 1.0, "wolf": -1.0, "donkey": 0.2, "mule": 0.2}.get(mob.mob_type, 0.05)
+        if mob.fox is not None:
+            chance = 1.0 if group.get("animals", 0) > 1 else -1.0
         if group.get("animals", 0) > 0 and rng.random() <= chance:
             set_age(mob, BABY_AGE)
         group["animals"] = group.get("animals", 0) + 1
     if mob.mob_type in horse.KINDS:
         horse.finalize_spawn(mob, rng, group)
+    if mob.fox is not None:
+        fox.finalize_spawn(mob, rng, group, server)
     if mob.mob_type == "rabbit":
         mob.coat = group.setdefault("coat", rabbit.random_coat(mob, server, rng))
     if mob.mob_type == "wolf":
@@ -175,7 +180,7 @@ def goals(mob, server) -> bool:
     return bool(active)
 
 
-PANIC_SPEED = {"pig": 1.25, "cow": 2.0, "mooshroom": 2.0, "polar_bear": 4.0, "goat": 4.0, "sheep": 1.25,
+PANIC_SPEED = {"pig": 1.25, "cow": 2.0, "mooshroom": 2.0, "polar_bear": 4.0, "goat": 4.0, "fox": 2.2 * 2.2, "sheep": 1.25,
                "chicken": 1.4, "rabbit": rabbit.factor(2.2), "wolf": 1.5, **dict.fromkeys(horse.KINDS, horse.factor(1.2))}
 
 
@@ -251,6 +256,8 @@ def breed(mob, partner, server) -> None:
     """Animal.spawnChildFromBreeding"""
     child = offspring(mob, partner, server)
     child.x, child.y, child.z = mob.x, mob.y, mob.z
+    if child.fox is not None:
+        fox.trust_breeders(child, mob, partner)
     player = next((p for cause in (mob.love_cause, partner.love_cause) if cause is not None
                    for p in server.get_online_players() if str(getattr(p, "uuid", "")) == str(cause)), None)
     if player is not None:
@@ -279,6 +286,8 @@ def offspring(mob, partner, server):
         child.coat = mooshroom.child_coat(mob, partner)
     elif mob.goat is not None:
         goat.inherit(child, mob, partner)
+    elif mob.fox is not None:
+        child.coat = _rng.choice((mob.coat, partner.coat))
     elif mob.mob_type == "rabbit":
         child.coat = rabbit.child_coat(mob, partner, server)
     elif mob.mob_type == "wolf":                    # Wolf.getBreedOffspring
@@ -419,6 +428,9 @@ async def run_events(server) -> None:
         elif kind == "ram":
             if mob.alive and mob.health > 0:
                 await goat.strike(mob, *values, server)
+        elif kind == "fox":
+            if mob.alive and mob.health > 0:
+                await fox.run_event(mob, server, *values)
         elif kind == "carrots":
             await rabbit.eat_carrots(mob, server, *values)
         elif kind.startswith("arrow_"):

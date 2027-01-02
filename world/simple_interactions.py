@@ -279,6 +279,25 @@ class Pumpkin(_Use):
 
 # ---------------------------------------------------------------- berries
 
+async def pick_sweet_berries(server, x, y, z, state, who, kept: int = 0) -> None:
+    """``who``: a player or a fox, which keeps one in its mouth"""
+    count = 1 + random.randrange(2) + (1 if _name_props(state)[1]["age"] == "3" else 0) - kept
+    if count > 0:
+        await _pop(server, x, y, z, _item("sweet_berries", count))
+    await _picked(server, x, y, z, "block.sweet_berry_bush.pick_berries", _with(state, age="1"), who)
+
+
+async def pick_glow_berries(server, x, y, z, state, who) -> None:
+    await _pop(server, x, y, z, _item("glow_berries"))
+    await _picked(server, x, y, z, "block.cave_vines.pick_berries", _with(state, berries="false"), who)
+
+
+async def _picked(server, x, y, z, sound: str, state, who) -> None:
+    await _sound(server, (x, y, z), sound, 1.0, 0.8 + random.random() * 0.4)
+    await _set(server, x, y, z, state)
+    _event(server, "block_change", (x, y, z), who, state)
+
+
 class SweetBerryBush(_Use):
     """SweetBerryBushBlock: age 2-3 drops 1-2 berries (+1 at age 3) and goes back to age 1."""
 
@@ -289,12 +308,7 @@ class SweetBerryBush(_Use):
             return False                      # bone meal grows it
         if age <= 1:
             return False
-        await _pop(server, x, y, z, _item("sweet_berries", 1 + random.randrange(2) + (1 if age == 3 else 0)))
-        await _sound(server, (x, y, z), "block.sweet_berry_bush.pick_berries", 1.0,
-                     0.8 + random.random() * 0.4)
-        picked = _with(state, age="1")
-        await _set(server, x, y, z, picked)
-        _event(server, "block_change", (x, y, z), conn, picked)
+        await pick_sweet_berries(server, x, y, z, state, conn)
         return True
 
 
@@ -304,11 +318,7 @@ class CaveVines(_Use):
     async def handle(self, conn, server, x, y, z, face, state, name, props):
         if props.get("berries") != "true":
             return False
-        await _pop(server, x, y, z, _item("glow_berries"))
-        await _sound(server, (x, y, z), "block.cave_vines.pick_berries", 1.0, 0.8 + random.random() * 0.4)
-        picked = _with(state, berries="false")
-        await _set(server, x, y, z, picked)
-        _event(server, "block_change", (x, y, z), conn, picked)
+        await pick_glow_berries(server, x, y, z, state, conn)
         return True
 
 

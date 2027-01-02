@@ -8,8 +8,8 @@ import random
 # Rabbit.Variant -> id. "evil" is the killer bunny: it only looks like one here.
 COATS = {"brown": 0, "white": 1, "black": 2, "white_splotched": 3, "gold": 4, "salt": 5, "evil": 99}
 # tags of biomes
-_WHITE = frozenset({"snowy_plains", "ice_spikes", "frozen_ocean", "snowy_taiga", "frozen_river", "snowy_beach",
-                    "frozen_peaks", "jagged_peaks", "snowy_slopes", "grove"})
+SNOWY = frozenset({"snowy_plains", "ice_spikes", "frozen_ocean", "snowy_taiga", "frozen_river", "snowy_beach",
+                   "frozen_peaks", "jagged_peaks", "snowy_slopes", "grove"})
 _GOLD = frozenset({"desert"})
 EVENT_JUMP = 1
 RAID_RANGE = 16
@@ -29,7 +29,7 @@ def random_coat(mob, server, rng=_rng) -> str:
     at = tuple(math.floor(v) for v in (mob.x, mob.y, mob.z))
     biome = (biome_at(server, *at) if getattr(server, "world_storage", None) is not None else None) or ""
     biome, roll = biome.removeprefix("minecraft:"), rng.randrange(100)
-    if biome in _WHITE:
+    if biome in SNOWY:
         return "white" if roll < 80 else "white_splotched"
     if biome in _GOLD:
         return "gold"
@@ -112,14 +112,14 @@ def _is_field(server, x: int, y: int, z: int) -> bool:
             and _carrots(server, x, y + 1, z) == 7)
 
 
-def _find_field(mob, server) -> tuple | None:
+def find_block(mob, server, reach: int, fits) -> tuple | None:
     """MoveToBlockGoal.findNearestBlock: one block down first, then at its feet and two down, from the middle outwards"""
     bx, by, bz = math.floor(mob.x), math.floor(mob.y), math.floor(mob.z)
     for y in (by - 1, by, by - 2):
-        for ring in range(RAID_RANGE):
+        for ring in range(reach):
             for x in range(-ring, ring + 1):
                 for z in (range(-ring, ring + 1) if abs(x) == ring else (-ring, ring)):
-                    if _is_field(server, bx + x, y, bz + z):
+                    if fits(server, bx + x, y, bz + z):
                         return bx + x, y, bz + z
     return None
 
@@ -134,7 +134,7 @@ def _raid(mob, server, speed: float) -> bool:
         mob.raid_wait = 200 + _rng.randrange(200)
         if not (getattr(server, "gamerules", None) or {}).get("mobGriefing", True) or mob.more_carrots > 0:
             return False
-        mob.field, mob.raid_ticks = _find_field(mob, server), 0
+        mob.field, mob.raid_ticks = find_block(mob, server, RAID_RANGE, _is_field), 0
         if mob.field is None:
             return False
     x, y, z = mob.field

@@ -174,10 +174,12 @@ async def _milk(conn, server, mob, hand: int) -> bool:
 
 
 async def _eating_sound(server, mob) -> None:
-    """Goat.mobInteract; most animals eat silently"""
+    """Goat.mobInteract, Fox.usePlayerItem; most animals eat silently"""
     if mob.goat is not None:
         from world.goat import sound
         await animals.play_sound(server, mob, sound(mob, "eat"), 1.0, _rng.uniform(0.8, 1.2))
+    elif mob.fox is not None:
+        await animals.play_sound(server, mob, "entity.fox.eat")
 
 
 async def _shear(conn, server, mob, hand: int, stack) -> bool:
@@ -283,6 +285,9 @@ async def _spawn_child(conn, server, mob, hand: int, stack) -> bool:
         set_baby(child, True)
     else:
         child = animals.offspring(mob, mob, server)
+        if child.fox is not None:
+            from world import fox, wolf
+            fox.trust(child, wolf._uuid(conn))
         server.entity_manager.add_entity(child)
     await broadcast_entity_spawn(server, child)
     await _consume(conn, server, hand)

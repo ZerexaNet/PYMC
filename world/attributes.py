@@ -72,6 +72,8 @@ SUPPLIERS["polar_bear"] = _MOB | {"generic.max_health": 30.0, "generic.movement_
                                   "generic.follow_range": 20.0, "generic.attack_damage": 6.0}
 SUPPLIERS["goat"] = _MOB | {"generic.max_health": 10.0, "generic.movement_speed": 0.20000000298023224,
                             "generic.attack_damage": 2.0}
+SUPPLIERS["fox"] = _MOB | {"generic.max_health": 10.0, "generic.movement_speed": 0.30000001192092896,
+                           "generic.follow_range": 32.0, "generic.attack_damage": 2.0, "generic.safe_fall_distance": 5.0}
 SUPPLIERS["horse"] = _MOB | {"generic.jump_strength": 0.7, "generic.max_health": 53.0,
                              "generic.movement_speed": 0.22499999403953552, "generic.step_height": 1.0,
                              "generic.safe_fall_distance": 6.0, "generic.fall_damage_multiplier": 0.5}
