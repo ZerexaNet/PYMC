@@ -380,6 +380,8 @@ class MinecraftServer:
             "selected_slot": int(getattr(conn, "selected_hotbar_slot", 0)),
             "personal_spawn": list(conn.personal_spawn) if conn.personal_spawn is not None else None,
         }
+        if any(getattr(conn, "shoulders", None) or ()):
+            player_data["shoulders"] = conn.shoulders
         tracker = getattr(conn, "warden_spawn_tracker", None)
         if tracker is not None:
             player_data["warden_spawn_tracker"] = tracker.to_list()
@@ -1211,6 +1213,8 @@ class MinecraftServer:
         await run_events(self)
         from world.riding import tick as tick_riding
         await tick_riding(self)
+        from world.shoulders import tick as tick_shoulders
+        await tick_shoulders(self)
         if self.entity_storage is not None and tick_count % UPDATE_INTERVAL == 0:
             self.entity_storage.update()
         if self.gamerules.get("doMobSpawning", True):

@@ -34,9 +34,9 @@ async def _consume(conn, server, hand: int) -> None:
 async def interact(conn, server, mob, hand: int) -> bool:
     """True when the click did something."""
     stack = _held(conn, hand)
-    if mob.health <= 0 or (stack is None and mob.mob_type not in ("wolf", "cat") and mob.saddlebags is None):
+    if mob.health <= 0 or (stack is None and mob.mob_type not in ("wolf", "cat", "parrot") and mob.saddlebags is None):
         return False
-    use = _use_on_wolf if mob.mob_type == "wolf" else _use_on_cat if mob.cat is not None else _use_on_horse if mob.saddlebags is not None else _use
+    use = _use_on_wolf if mob.mob_type == "wolf" else _use_on_cat if mob.cat is not None else _use_on_parrot if mob.mob_type == "parrot" else _use_on_horse if mob.saddlebags is not None else _use
     done = await use(conn, server, mob, hand, stack)
     if done:
         from world.vibrations import post
@@ -155,6 +155,31 @@ async def _use_on_cat(conn, server, mob, hand: int, stack) -> bool:
     else:
         return False
     mob.persistent = True
+    await _swing(conn, server, hand)
+    return True
+
+
+async def _use_on_parrot(conn, server, mob, hand: int, stack) -> bool:
+    """Parrot.mobInteract"""
+    from world import parrot, wolf
+    item = stack.item_id if stack is not None else ""
+    if not mob.tame and item in animals.item_tag("parrot_food"):
+        await _consume(conn, server, hand)
+        await animals.play_sound(server, mob, "entity.parrot.eat", 1.0, parrot.voice())
+        parrot.try_to_tame(mob, conn, server)
+    elif item == parrot.COOKIE:
+        from handlers.play.combat import _broadcast_entity_hurt, damage_mob
+        await _consume(conn, server, hand)
+        if not mob.invulnerable or conn.gamemode == "creative":
+            mob.invulnerable_ticks = 0
+            killed = damage_mob(server, mob, 3.4e38, source=conn, damage_type="minecraft:player_attack")
+            await _broadcast_entity_hurt(server, mob.entity_id, mob.x, mob.z, attacker=conn,
+                                         damage_type="minecraft:player_attack", dead=killed)
+    elif mob.tame and mob.on_ground and wolf.is_owner(mob, conn):
+        mob.sitting = not mob.sitting
+        return True
+    else:
+        return False
     await _swing(conn, server, hand)
     return True
 

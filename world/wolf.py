@@ -355,8 +355,8 @@ def _shake(mob, server) -> None:
         _queue(server, ("sound", mob, "entity.wolf.shake", 0.4, (_rng.random() - _rng.random()) * 0.2 + 1.0))
 
 
-def _follow(mob, server, stop: float = 2.0) -> bool:
-    """FollowOwnerGoal: from 10 blocks away up to ``stop``; from 12 on it appears beside the owner"""
+def _follow(mob, server, stop: float = 2.0, start: float = 10.0) -> bool:
+    """FollowOwnerGoal: from ``start`` blocks away up to ``stop``; from 12 on it appears beside the owner"""
     from .pathfinding import walk
     owner = owner_of(mob, server) if mob.tame and not mob.sitting else None
     if owner is None or owner.gamemode == "spectator" or getattr(owner, "_dead", False):
@@ -364,7 +364,7 @@ def _follow(mob, server, stop: float = 2.0) -> bool:
         return False
     distance = mob.distance_squared_to(owner.x, owner.y, owner.z)
     if not mob.follows:
-        if distance < 100.0:
+        if distance < start * start:
             return False
         mob.follows = True
         mob.nav.stop()
@@ -377,7 +377,7 @@ def _follow(mob, server, stop: float = 2.0) -> bool:
             _appear_beside(mob, owner, server)
         mob.vx = mob.vz = 0.0
         return True
-    if not walk(mob, server, owner.x, owner.y, owner.z, float(mob.profile["speed"])) and distance < 100.0:
+    if not walk(mob, server, owner.x, owner.y, owner.z, float(mob.profile["speed"])) and distance < start * start:
         mob.follows = mob.nav.search is not None
     return True
 
@@ -394,7 +394,8 @@ def _appear_beside(mob, owner, server) -> bool:
         if abs(dx) < 2 and abs(dz) < 2:
             continue
         x, y, z = math.floor(owner.x) + dx, math.floor(owner.y) + dy, math.floor(owner.z) + dz
-        if view.walk(x, y, z) != WALKABLE or _name_props(server.get_block_at(x, y - 1, z))[0].endswith("leaves"):
+        if view.walk(x, y, z) != WALKABLE or (
+                mob.flight is None and _name_props(server.get_block_at(x, y - 1, z))[0].endswith("leaves")):
             continue
         if collisions(server, x + 0.5 - half, y, z + 0.5 - half, x + 0.5 + half, y + mob.profile["height"], z + 0.5 + half):
             continue

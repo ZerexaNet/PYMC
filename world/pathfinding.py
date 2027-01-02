@@ -24,7 +24,8 @@ from .mob_physics import JUMP, SINKS, collisions, step_of, width_of
 COSTS = (-1, 0, 0, 0, 0, -1, 0, -1, -1, 8, 8, 0, -1, 8, 16, 8, -1, 0, -1, -1, 4, -1, 8, 0, 0, 0)
 _ANIMAL = {DANGER_FIRE: 16, DAMAGE_FIRE: -1}
 _OWN_COSTS = {"chicken": _ANIMAL | {WATER: 0}, "enderman": {WATER: -1}, "wolf": _ANIMAL | {DANGER_POWDER_SNOW: -1},
-              "goat": _ANIMAL | {DANGER_POWDER_SNOW: -1}, "fox": _ANIMAL | {DANGER_OTHER: 0, DAMAGE_OTHER: 0}}
+              "goat": _ANIMAL | {DANGER_POWDER_SNOW: -1}, "fox": _ANIMAL | {DANGER_OTHER: 0, DAMAGE_OTHER: 0},
+              "parrot": {DANGER_FIRE: -1, DAMAGE_FIRE: -1, COCOA: -1}}
 # getPathTypeStatic: what the block below makes of an open one
 _ABOVE = {OPEN: OPEN, WATER: OPEN, LAVA: OPEN, WALKABLE: OPEN, DAMAGE_FIRE: DAMAGE_FIRE, DAMAGE_OTHER: DAMAGE_OTHER,
           STICKY_HONEY: STICKY_HONEY, POWDER_SNOW: DANGER_POWDER_SNOW, DAMAGE_CAUTIOUS: DAMAGE_CAUTIOUS,
@@ -67,6 +68,7 @@ class View:
         self._raw: dict = {}
         self._walk: dict = {}
         self._tops: dict = {}
+        self.air: dict = {}                         # world/flying.py
 
     def raw(self, x: int, y: int, z: int) -> int:
         """getPathTypeFromState"""
@@ -165,8 +167,11 @@ class _Search:
             found = self.known[x, y, z] = self._type(x, y, z)
         return found
 
+    def walker(self):
+        return self.view.walk
+
     def _type(self, x, y, z) -> int:
-        walk, types, costs = self.view.walk, [], self.costs
+        walk, types, costs = self.walker(), [], self.costs
         for dx in range(self.wide):
             for dy in range(self.high):
                 for dz in range(self.wide):
@@ -444,17 +449,21 @@ def plan(mob, server, x: float, y: float, z: float, reach: int = 0) -> bool | No
     """A new path to this place, True if it gets there. None: ask again in the next tick; it waits for its turn, or
     it cannot start from here."""
     nav, view = mob.nav, view_of(server)
-    if nav.search is None and not (mob.on_ground or mob.in_water):               # canUpdatePath
+    if nav.search is None and not (mob.on_ground or mob.in_water or mob.flight is not None):               # canUpdatePath
         return None
     if nav.search is None:
-        search = _Search(view, mob)
+        if mob.flight is not None:
+            from .flying import FlySearch
+            search = FlySearch(view, mob)
+        else:
+            search = _Search(view, mob)
         if search.straight(x, y, z):
             nav.goal, nav.index, nav.check_at = (x, y, z), 0, None
             nav.points, nav.reached = [(x, y, z, y, 0)], True
             return True
         bx, bz = math.floor(x), math.floor(z)
         far = float(mob.profile.get("follow_range", 16.0))
-        goal = bx, settle(view, bx, math.floor(y), bz), bz
+        goal = bx, math.floor(y) if mob.flight is not None else settle(view, bx, math.floor(y), bz), bz
         search.steps, search.goal = search.find(goal, reach, far), (x, y, z)
         nav.search = search
         view.queue.append(search)
@@ -529,6 +538,9 @@ def walk(mob, server, x: float, y: float, z: float, speed: float, reach: int = 0
 
 def follow(mob, speed: float) -> bool:
     """PathNavigation.tick and MoveControl.tick"""
+    if mob.flight is not None:
+        from .flying import follow as fly
+        return fly(mob, speed)
     nav = mob.nav
     _advance(mob, nav)
     if mob.on_ground:

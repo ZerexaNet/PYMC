@@ -127,6 +127,8 @@ async def set_player_gamemode(server, conn, mode: str) -> bool:
         conn.flying = False
     elif mode == "spectator":
         conn.flying = True
+        from world.shoulders import release
+        release(conn, server)
 
     await send_game_event(conn, 3, float(GAMEMODE_IDS[mode]))
     await send_abilities(conn)

@@ -15,7 +15,7 @@ import uuid
 from dataclasses import dataclass
 from functools import lru_cache
 
-from . import cat, fox, goat, horse, llama, mooshroom, rabbit, wolf
+from . import cat, fox, goat, horse, llama, mooshroom, parrot, rabbit, wolf
 
 BABY_AGE = -24000               # AgeableMob.BABY_START_AGE
 BREED_COOLDOWN = 6000
@@ -46,6 +46,7 @@ SPECIES = {
     "wolf": Species("wolf_food", 0.0, 0.0),
     "cat": Species("cat_food", cat.CREEP, 0.0, breed_speed=cat.WALK),
     "ocelot": Species("ocelot_food", cat.CREEP, 0.0, breed_speed=cat.WALK),
+    "parrot": Species("", 0.0, 0.0),
     "polar_bear": Species("", 0.0, 1.25 * 1.25),
     "goat": Species("goat_food", goat.WALK, goat.WALK),
     "fox": Species("fox_food", 0.0, 1.25 * 1.25),           # food does not tempt them
@@ -103,11 +104,11 @@ def fall_in_love(mob, player, server) -> None:
 
 def finalize_spawn(mob, rng, group: dict, server=None) -> None:
     """AgeableMob.finalizeSpawn: from the second animal of a group on, 1 in 20 is a baby (every rabbit, ocelot and polar bear,
-    no wolf, 1 in 5 donkeys; of the foxes every one from the third on). Sheep.finalizeSpawn: the colour of a sheep that did not come from breeding or from saved data. See spawning.finalize_spawn."""
+    no wolf or parrot, 1 in 5 donkeys; of the foxes every one from the third on). Sheep.finalizeSpawn: the colour of a sheep that did not come from breeding or from saved data. See spawning.finalize_spawn."""
     if mob.goat is not None:
         goat.finalize_spawn(mob, rng)
     if mob.animal is not None:
-        chance = {"rabbit": 1.0, "polar_bear": 1.0, "ocelot": 1.0, "wolf": -1.0, "donkey": 0.2, "mule": 0.2}.get(mob.mob_type, 0.05)
+        chance = {"rabbit": 1.0, "polar_bear": 1.0, "ocelot": 1.0, "wolf": -1.0, "parrot": -1.0, "donkey": 0.2, "mule": 0.2}.get(mob.mob_type, 0.05)
         if mob.fox is not None:
             chance = 1.0 if group.get("animals", 0) > 1 else -1.0
         if group.get("animals", 0) > 0 and rng.random() <= chance:
@@ -119,6 +120,8 @@ def finalize_spawn(mob, rng, group: dict, server=None) -> None:
         fox.finalize_spawn(mob, rng, group, server)
     if mob.cat is not None:
         cat.finalize_spawn(mob, rng, server)
+    if mob.mob_type == "parrot":
+        mob.coat = rng.randrange(parrot.COATS)
     if mob.mob_type == "rabbit":
         mob.coat = group.setdefault("coat", rabbit.random_coat(mob, server, rng))
     if mob.mob_type == "wolf":
@@ -199,7 +202,7 @@ def _panic(mob, server) -> bool:
         mob.panic_ticks -= 1
     if mob.panic_to is None and mob.panic_ticks <= 0:
         return False
-    if not mob.on_ground and not mob.in_water and not mob.nav.jumping:          # keeps the knockback
+    if not mob.on_ground and not mob.in_water and not mob.nav.jumping and mob.flight is None:          # keeps the knockback
         return True
     speed = float(mob.profile.get("speed", 0.05)) * PANIC_SPEED.get(mob.mob_type, 1.25)
     if mob.panic_to is not None and pathfinding.follow(mob, speed):

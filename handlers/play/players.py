@@ -118,6 +118,9 @@ def build_player_metadata_payload(player: Connection) -> bytes:
     payload.extend(write_ubyte(SKIN_PARTS_INDEX))
     payload.extend(write_varint(METADATA_TYPE_BYTE))
     payload.extend(write_ubyte(getattr(player, "skin_parts", SKIN_PARTS_ALL) & 0x7F))
+    from world.shoulders import entity_data, of
+    if of(player) != [None, None]:
+        payload.extend(entity_data(player))
     payload.extend(write_ubyte(0xFF))  # terminator
     return bytes(payload)
 

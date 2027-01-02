@@ -4,8 +4,8 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from . import (animals, cat, enderman, fox, goat, horse, hunting, llama, mob_equipment, mob_physics, monsters, pathfinding, polar_bear,
-               rabbit, skeleton, slime, wolf)
+from . import (animals, cat, enderman, flying, fox, goat, horse, hunting, llama, mob_equipment, mob_physics, monsters, parrot, pathfinding,
+               polar_bear, rabbit, skeleton, slime, wolf)
 from .blocks import AIR, WATER, LAVA, FIRE, SOUL_FIRE, POWDER_SNOW, POWDER_SNOW_CAULDRON
 
 
@@ -129,6 +129,9 @@ MOB_PROFILES["cat"] = {
     "category": "passive", "health": 10.0, "speed": 0.194, "stroll": 0.64, "wander_interval": 120, "look_range": 10.0,
     "height": 0.7, "follow_range": 16.0, "attack_damage": 3.0, "drops": [("minecraft:string", 0, 2)], "xp": (1, 3)}
 MOB_PROFILES["ocelot"] = MOB_PROFILES["cat"] | {"drops": []}
+MOB_PROFILES["parrot"] = {                         # the speed is only the unit of world/flying.py
+    "category": "passive", "health": 6.0, "speed": 0.1, "flying_speed": 0.4, "wander_interval": 120, "look_range": 8.0,
+    "height": 0.9, "follow_range": 16.0, "attack_damage": 3.0, "drops": [("minecraft:feather", 1, 2)], "xp": (1, 3)}
 MOB_PROFILES["horse"] = {                          # world/horse.py: its speed counts twice, like in vanilla
     "category": "passive", "health": 53.0, "speed": 0.108, "stroll": 0.49, "wander_interval": 120, "look_range": 6.0,
     "height": 1.6, "drops": [("minecraft:leather", 0, 2)], "xp": (1, 3)}
@@ -145,7 +148,7 @@ _OWN_AI = ({"slime": slime.goals, "enderman": enderman.goals, "creeper": hunting
             "rabbit": rabbit.goals, "wolf": wolf.goals, "polar_bear": polar_bear.goals,
             "goat": goat.goals, "fox": fox.goals}
            | dict.fromkeys(horse.KINDS, horse.goals) | dict.fromkeys(llama.KINDS, llama.goals)
-           | dict.fromkeys(cat.KINDS, cat.goals)
+           | dict.fromkeys(cat.KINDS, cat.goals) | {"parrot": parrot.goals}
            | dict.fromkeys(monsters.ZOMBIES, hunting.goals) | dict.fromkeys(monsters.SKELETONS, skeleton.goals))
 
 
@@ -333,7 +336,7 @@ class MobEntity(Entity):
         self.nav = pathfinding.Navigation()
         self.flees_from = self.flees_to = None      # world/fleeing.py
         # rabbits and wolves: what the fur looks like
-        self.coat = {"rabbit": "brown", "wolf": "pale", "horse": 0, "mooshroom": "red", "fox": "red", "llama": 0, "cat": "black",
+        self.coat = {"rabbit": "brown", "wolf": "pale", "horse": 0, "mooshroom": "red", "fox": "red", "llama": 0, "cat": "black", "parrot": 0,
                      "trader_llama": 0}.get(mob_type)
         self.hop_speed = self.hop_power = 0.0
         self.hop_wait, self.raid_wait, self.raid_ticks = 0, random.randrange(400), 0
@@ -351,6 +354,7 @@ class MobEntity(Entity):
         self.saddlebags = horse.Saddlebags(mob_type) if mob_type in horse.KINDS else None
         self.cat = cat.Cat() if mob_type in cat.KINDS else None
         self.llama = llama.Llama() if mob_type in llama.KINDS else None
+        self.flight = flying.Flight() if mob_type in flying.KINDS else None
         self.passenger = None                       # a player: world/riding.py
         self.throws_off, self.fallen = False, 0.0
         self.temper, self.bred, self.worn, self.crazy_to = 0, False, (None, None), None
@@ -412,6 +416,8 @@ class MobEntity(Entity):
             return fox.own_data(self)
         if self.cat is not None:
             return cat.own_data(self)
+        if self.mob_type == "parrot":
+            return ((17, "byte", (1 if self.sits else 0) | (4 if self.tame else 0)), (18, "uuid", self.owner), (19, "int", self.coat))
         if self.llama is not None:
             return ((17, "byte", horse.flags(self)), (18, "bool", horse.chested(self)),
                     (19, "int", self.llama.strength), (20, "int", self.coat))
@@ -431,7 +437,8 @@ class MobEntity(Entity):
             if self.saddlebags is not None:
                 self.speed_factor **= 2
             self.profile["speed"] = base["speed"] * self.speed_factor
-        for key, name in (("follow_range", "generic.follow_range"), ("attack_damage", "generic.attack_damage")):
+        for key, name in (("follow_range", "generic.follow_range"), ("attack_damage", "generic.attack_damage"),
+                          ("flying_speed", "generic.flying_speed")):
             if key in base and name in values.instances:
                 self.profile[key] = values.value(name)
         if self.baby and "height" in base:          # LivingEntity.getAgeScale
@@ -487,7 +494,7 @@ class MobEntity(Entity):
             pathfinding.stroll(self, server)
         self.strolling = False
         if not self.steered:
-            mob_physics.move(self, server)
+            (mob_physics if self.flight is None else flying).move(self, server)
         self.metadata["health"] = self.health
         self.metadata["aggressive"] = self.aggressive_ticks > 0
 
