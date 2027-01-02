@@ -156,11 +156,11 @@ def hurt(mob, server, attacker) -> None:
 
 
 def fight_back(mob, server, attacker, helps) -> None:
-    """HurtByTargetGoal with alertOthers: babies only call the ones that help"""
+    """HurtByTargetGoal with alertOthers: babies (but wolves and pandas) only call the ones that help"""
     from .fleeing import mobs_by_type
     if not may_attack(mob, attacker, server):
         return
-    if HURT < mob.prey_why and (mob.age >= 0 or mob.mob_type == "wolf"):
+    if HURT < mob.prey_why and (mob.age >= 0 or mob.mob_type in ("wolf", "panda")):
         attack(mob, attacker, HURT)
     reach = float(mob.profile["follow_range"])
     for other in mobs_by_type(server).get(mob.mob_type, ()):

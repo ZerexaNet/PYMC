@@ -34,9 +34,9 @@ async def _consume(conn, server, hand: int) -> None:
 async def interact(conn, server, mob, hand: int) -> bool:
     """True when the click did something."""
     stack = _held(conn, hand)
-    if mob.health <= 0 or (stack is None and mob.mob_type not in ("wolf", "cat", "parrot") and mob.saddlebags is None):
+    if mob.health <= 0 or (stack is None and mob.mob_type not in ("wolf", "cat", "parrot", "panda") and mob.saddlebags is None):
         return False
-    use = _use_on_wolf if mob.mob_type == "wolf" else _use_on_cat if mob.cat is not None else _use_on_parrot if mob.mob_type == "parrot" else _use_on_horse if mob.saddlebags is not None else _use
+    use = _use_on_wolf if mob.mob_type == "wolf" else _use_on_cat if mob.cat is not None else _use_on_parrot if mob.mob_type == "parrot" else _use_on_panda if mob.panda is not None else _use_on_horse if mob.saddlebags is not None else _use
     done = await use(conn, server, mob, hand, stack)
     if done:
         from world.vibrations import post
@@ -180,6 +180,35 @@ async def _use_on_parrot(conn, server, mob, hand: int, stack) -> bool:
         return True
     else:
         return False
+    await _swing(conn, server, hand)
+    return True
+
+
+async def _use_on_panda(conn, server, mob, hand: int, stack) -> bool:
+    """Panda.mobInteract"""
+    from world import panda
+    from world.inventory import ItemStack
+    item = stack.item_id if stack is not None else ""
+    if item.endswith("_spawn_egg"):
+        return await _spawn_child(conn, server, mob, hand, stack)
+    if panda.scared(mob, server):
+        return False
+    if mob.panda.on_back:
+        mob.panda.on_back = False
+        return True
+    if not animals.is_food(mob, item):
+        return False
+    if mob.prey is not None:
+        mob.panda.got_bamboo = True
+    if mob.age < 0:
+        animals.age_up(mob, animals.feeding_seconds(mob.age), True)
+    elif mob.age == 0 and mob.in_love <= 0:
+        animals.fall_in_love(mob, conn, server)
+    elif mob.panda.sitting or mob.in_water:
+        return False
+    else:
+        panda.feed(mob, ItemStack(item, 1), server, conn.gamemode != "creative")
+    await _consume(conn, server, hand)
     await _swing(conn, server, hand)
     return True
 

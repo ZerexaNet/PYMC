@@ -131,6 +131,10 @@ def was_hurt(mob, server, attacker) -> None:
         from .polar_bear import hurt
         hurt(mob, server, attacker)
         return
+    if getattr(mob, "panda", None) is not None:
+        from .panda import hurt
+        hurt(mob, server, attacker)
+        return
     if getattr(mob, "llama", None) is not None:
         from .llama import hurt
         hurt(mob, server, attacker)

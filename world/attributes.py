@@ -79,6 +79,7 @@ SUPPLIERS["cat"] = SUPPLIERS["ocelot"] = _MOB | {
 SUPPLIERS["parrot"] = _MOB | {
     "generic.max_health": 6.0, "generic.movement_speed": 0.20000000298023224, "generic.flying_speed": 0.4000000059604645,
     "generic.attack_damage": 3.0}
+SUPPLIERS["panda"] = _MOB | {"generic.movement_speed": 0.15000000596046448, "generic.attack_damage": 6.0}
 SUPPLIERS["horse"] = _MOB | {"generic.jump_strength": 0.7, "generic.max_health": 53.0,
                              "generic.movement_speed": 0.22499999403953552, "generic.step_height": 1.0,
                              "generic.safe_fall_distance": 6.0, "generic.fall_damage_multiplier": 0.5}
