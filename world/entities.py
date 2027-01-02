@@ -4,7 +4,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from . import animals, enderman, mob_equipment, monsters, skeleton, slime
+from . import animals, enderman, hunting, mob_equipment, mob_physics, monsters, pathfinding, skeleton, slime
 from .blocks import AIR, WATER, LAVA, FIRE, SOUL_FIRE, POWDER_SNOW, POWDER_SNOW_CAULDRON
 
 
@@ -112,7 +112,8 @@ MOB_PROFILES["stray"] = MOB_PROFILES["skeleton"]
 MOB_PROFILES["bogged"] = MOB_PROFILES["skeleton"] | {"health": 16.0}
 
 
-_OWN_AI = {"slime": slime.goals, "enderman": enderman.goals} | dict.fromkeys(monsters.SKELETONS, skeleton.goals)
+_OWN_AI = ({"slime": slime.goals, "enderman": enderman.goals, "creeper": hunting.goals, "spider": hunting.goals}
+           | dict.fromkeys(monsters.ZOMBIES, hunting.goals) | dict.fromkeys(monsters.SKELETONS, skeleton.goals))
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -293,8 +294,13 @@ class MobEntity(Entity):
         self.equipment_version = self.sent_equipment = 0
         self.arrow_count = self.arrow_time = 0      # arrows that stick in it
         self.aiming, self.draw_ticks = False, None  # skeletons
+        self.remembers = hunting.FORGET_TICKS       # a target out of sight
         self.see_time, self.shot_wait, self.strafe_time = 0, -1, -1
         self.strafe_left = self.strafe_back = False
+        self.nav = pathfinding.Navigation()
+        self.in_water = self.hit_wall = False
+        self.support = None                         # the block it stands on: mob_physics.move
+        self.strolling = False                      # the native AI walks it to target_x, target_z
         self._rng = random.Random((entity_id << 16) ^ int(x * 31) ^ int(z * 131))
         self.metadata = {
             "mob_type": mob_type,
@@ -383,12 +389,11 @@ class MobEntity(Entity):
     def tick_finish(self, server, decided: bool):
         """The AI (unless a goal or the native AI already decided) and the physics of this tick."""
         if not decided:
-            if self.profile.get("category") == "hostile":
-                self._tick_hostile_ai(server)
-            else:
-                self._tick_passive_ai(server)
-
-        self._apply_physics(server)
+            self._tick_passive_ai(server)
+        elif self.strolling:                        # the native AI knows no blocks
+            pathfinding.stroll(self, server)
+        self.strolling = False
+        mob_physics.move(self, server)
         self.metadata["health"] = self.health
         self.metadata["aggressive"] = self.aggressive_ticks > 0
 
@@ -404,26 +409,6 @@ class MobEntity(Entity):
                 nearest = player
                 nearest_distance = distance
         return nearest
-
-    def _tick_hostile_ai(self, server):
-        target = self._find_chase_target(server)
-        if target is None:
-            self.target_username = None
-            self.aggressive_ticks = max(0, self.aggressive_ticks - 1)
-            self._tick_wander()
-            return
-
-        self.target_username = target.username
-        dx = target.x - self.x
-        dz = target.z - self.z
-        distance = math.sqrt(dx * dx + dz * dz)
-        if distance > 0.001:
-            speed = float(self.profile.get("speed", 0.06))
-            self.vx = _clamp(dx / distance * speed, -0.16, 0.16)
-            self.vz = _clamp(dz / distance * speed, -0.16, 0.16)
-            self.yaw = math.degrees(math.atan2(-dx, dz))
-            if self.mob_type in monsters.ZOMBIES:
-                self.aggressive_ticks = min(20, self.aggressive_ticks + 1)
 
     def _tick_passive_ai(self, server):
         if self.look_time > 0:
@@ -442,37 +427,33 @@ class MobEntity(Entity):
                 self._look_at(player.x, player.y, player.z)
                 return
 
-        self._tick_wander()
+        self._tick_wander(server)
 
-    def _tick_wander(self):
-        if self.target_x is not None:
-            dx = self.target_x - self.x
-            dz = self.target_z - self.z
-            distance = math.sqrt(dx * dx + dz * dz)
-            if distance < 0.7:
-                self.target_x = self.target_y = self.target_z = None
-                self.vx *= 0.4
-                self.vz *= 0.4
+    def _tick_wander(self, server):
+        """A random walk now and then: picks the place, pathfinding.stroll goes there"""
+        if self.target_x is None:
+            if self.wander_cooldown > 0:
+                self.wander_cooldown -= 1
+                self.vx *= 0.85
+                self.vz *= 0.85
                 return
+            angle = self._rng.random() * math.tau
+            radius = 4.0 + self._rng.random() * 6.0
+            self.target_x = self.x + math.cos(angle) * radius
+            self.target_y = self.y
+            self.target_z = self.z + math.sin(angle) * radius
+            interval = int(self.profile.get("wander_interval", 120))
+            self.wander_cooldown = max(20, interval // 2 + self._rng.randint(0, interval))
+        pathfinding.stroll(self, server)
+
+    def push_to(self, x: float, z: float) -> None:
+        """Straight on, whatever is in the way"""
+        dx, dz = x - self.x, z - self.z
+        distance = math.hypot(dx, dz)
+        if distance > 1.0e-4:
             speed = float(self.profile.get("speed", 0.05))
-            self.vx = _clamp(dx / distance * speed, -0.12, 0.12)
-            self.vz = _clamp(dz / distance * speed, -0.12, 0.12)
+            self.vx, self.vz = dx / distance * speed, dz / distance * speed
             self.yaw = math.degrees(math.atan2(-dx, dz))
-            return
-
-        if self.wander_cooldown > 0:
-            self.wander_cooldown -= 1
-            self.vx *= 0.85
-            self.vz *= 0.85
-            return
-
-        angle = self._rng.random() * math.tau
-        radius = 4.0 + self._rng.random() * 6.0
-        self.target_x = self.x + math.cos(angle) * radius
-        self.target_y = self.y
-        self.target_z = self.z + math.sin(angle) * radius
-        interval = int(self.profile.get("wander_interval", 120))
-        self.wander_cooldown = max(20, interval // 2 + self._rng.randint(0, interval))
 
     def _nearest_player(self, server, radius: float):
         nearest = None
@@ -491,68 +472,6 @@ class MobEntity(Entity):
         horizontal = max(0.001, math.sqrt(dx * dx + dz * dz))
         self.yaw = math.degrees(math.atan2(-dx, dz))
         self.pitch = _clamp(-math.degrees(math.atan2(dy, horizontal)), -90.0, 90.0)
-
-    def _can_occupy(self, server, x: float, y: float, z: float) -> bool:
-        width = self.profile.get("width", 0.0)
-        if width > 1.0:                             # wide slimes: the whole box
-            half, top = width / 2 - 0.01, y + float(self.profile["height"]) - 0.05
-            return all(_is_passable(server.get_block_at(bx, by, bz))
-                       for bx in range(math.floor(x - half), math.floor(x + half) + 1)
-                       for bz in range(math.floor(z - half), math.floor(z + half) + 1)
-                       for by in range(math.floor(y), math.floor(top) + 1))
-        block_x = math.floor(x)
-        block_z = math.floor(z)
-        foot_y = math.floor(y)
-        head_y = math.floor(y + float(self.profile.get("height", 1.8)) - 0.05)
-        if not _is_passable(server.get_block_at(block_x, foot_y, block_z)):
-            return False
-        if head_y != foot_y and not _is_passable(server.get_block_at(block_x, head_y, block_z)):
-            return False
-        return True
-
-    def _apply_physics(self, server):
-        self.vy = _clamp(self.vy - (0.0 if self.no_gravity else 0.08), -3.92, 3.92)
-
-        next_x = self.x + self.vx
-        next_z = self.z + self.vz
-        if self._can_occupy(server, next_x, self.y, next_z):
-            self.x = next_x
-            self.z = next_z
-        elif self.on_ground and self._can_occupy(server, next_x, self.y + 1.0, next_z):
-            self.x = next_x
-            self.y += 1.0
-            self.z = next_z
-            self.vy = max(self.vy, 0.0)
-        else:
-            self.vx *= -0.15
-            self.vz *= -0.15
-            self.target_x = self.target_y = self.target_z = None
-
-        next_y = self.y + self.vy
-        if self.vy <= 0:
-            start_y = math.floor(self.y - 0.1)
-            end_y = math.floor(next_y - 0.1)
-            landed_y = None
-            for block_y in range(start_y, end_y - 1, -1):
-                if _is_solid(server.get_block_at(math.floor(self.x), block_y, math.floor(self.z))):
-                    landed_y = block_y + 1.0
-                    break
-            if landed_y is not None:
-                self.y = landed_y
-                self.vy = 0.0
-                self.on_ground = True
-                self.vx *= 0.75
-                self.vz *= 0.75
-            else:
-                self.y = next_y
-                self.on_ground = False
-        else:
-            head_y = math.floor(next_y + float(self.profile.get("height", 1.8)))
-            if _is_solid(server.get_block_at(math.floor(self.x), head_y, math.floor(self.z))):
-                self.vy = 0.0
-            else:
-                self.y = next_y
-                self.on_ground = False
 
 
 @dataclass
