@@ -15,9 +15,10 @@ import random
 OFF_HAND_SLOT = 40
 FLAG_USING, FLAG_OFF_HAND = 0x01, 0x02      # LivingEntity.DATA_LIVING_ENTITY_FLAGS
 LIVING_FLAGS_INDEX, ARROW_COUNT_INDEX, ABSORPTION_INDEX = 8, 12, 15
-SOUND_NEUTRAL, SOUND_PLAYERS = 6, 7
+SOUND_RECORDS, SOUND_NEUTRAL, SOUND_PLAYERS = 2, 6, 7
 CHORUS_COOLDOWN = 20
 BOW, BOW_TICKS = "minecraft:bow", 72000
+GOAT_HORN, HORN_TICKS = "minecraft:goat_horn", 140
 # items with their own use time (PotionItem, MilkBucketItem, HoneyBottleItem, OminousBottleItem)
 DRINKS = {"minecraft:potion": 32, "minecraft:milk_bucket": 32, "minecraft:honey_bottle": 40,
           "minecraft:ominous_bottle": 32}
@@ -40,6 +41,8 @@ def use_ticks(item) -> int:
         return DRINKS[item.item_id]
     if item.item_id == BOW:
         return BOW_TICKS
+    if item.item_id == GOAT_HORN:
+        return HORN_TICKS
     food = food_of(item.item_id)
     return 0 if food is None else eat_ticks(food)
 
@@ -56,6 +59,9 @@ async def begin(conn, server, hand: int, slot: int, item) -> bool:
         from world.arrows import find_ammo
         if find_ammo(conn) is None:
             return False
+    elif item.item_id == GOAT_HORN:
+        if getattr(conn, "using", None) is None:
+            await _blow_horn(conn, server, item)
     elif item.item_id not in DRINKS and not can_eat(conn, food_of(item.item_id).get("can_always_eat", False)):
         return False
     if getattr(conn, "using", None) is not None:
@@ -63,6 +69,17 @@ async def begin(conn, server, hand: int, slot: int, item) -> bool:
     conn.using = Using(hand, slot, item, total)
     await _send_flags(conn, server)
     return True
+
+
+async def _blow_horn(conn, server, item) -> None:
+    """InstrumentItem.use: 256 blocks far; the player's own client plays it itself"""
+    from world.goat import HORNS
+    from world.vibrations import post
+    name = str((item.nbt or {}).get("instrument", "")).removeprefix("minecraft:").removesuffix("_goat_horn")
+    number = HORNS.index(name) if name in HORNS else 0
+    await _play(server, conn, f"item.goat_horn.sound.{number}", 16.0, 1.0, SOUND_RECORDS, exclude=conn)
+    post(server, "instrument_play", (conn.x, conn.y, conn.z), conn)
+    await add_cooldown(conn, GOAT_HORN, HORN_TICKS)
 
 
 def stop(conn) -> None:
@@ -111,7 +128,7 @@ async def tick(conn, server) -> None:
             stop(conn)
         else:
             using.item = held
-            if using.item.item_id != BOW and using.total - using.left > int(using.total * 0.21875) and using.left % 4 == 0:
+            if using.item.item_id not in (BOW, GOAT_HORN) and using.total - using.left > int(using.total * 0.21875) and using.left % 4 == 0:
                 await _use_sound(conn, server, using.item)
             using.left -= 1
             if using.left <= 0:
@@ -158,6 +175,8 @@ async def _complete(conn, server, using: Using) -> None:
     conn.using = None
     conn.using_ended = True
     item = using.item
+    if item.item_id == GOAT_HORN:
+        return
     await _use_sound(conn, server, item)
     kind = item.item_id.removeprefix("minecraft:")
     if kind == "potion":

@@ -32,9 +32,10 @@ from .blocks import AIR, GRASS_BLOCK
 
 HOSTILE = ("zombie", "skeleton", "creeper", "spider", "husk", "stray", "bogged", "zombie_villager", "slime",
            "enderman")
-PASSIVE = ("pig", "cow", "sheep", "chicken", "rabbit", "wolf", "horse", "donkey", "mooshroom", "polar_bear")
-# block tags rabbits_spawnable_on and wolves_spawnable_on, next to the grass block
-OWN_GROUND = {"rabbit": ("snow", "snow_block", "sand"), "wolf": ("snow", "snow_block", "coarse_dirt", "podzol")}
+PASSIVE = ("pig", "cow", "sheep", "chicken", "rabbit", "wolf", "horse", "donkey", "mooshroom", "polar_bear", "goat")
+# block tags rabbits_spawnable_on, wolves_spawnable_on and goats_spawnable_on, next to the grass block
+OWN_GROUND = {"rabbit": ("snow", "snow_block", "sand"), "wolf": ("snow", "snow_block", "coarse_dirt", "podzol"),
+              "goat": ("stone", "snow", "snow_block", "packed_ice", "gravel")}
 ICE = ("ice", "frosted_ice")                        # only polar bears spawn on it, and only where the sea is frozen
 CATEGORIES = {"hostile": "monster", "passive": "creature"}
 

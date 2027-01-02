@@ -185,6 +185,8 @@ def _own_value(kind: str, value) -> bytes:
     if kind == "string":
         from protocol.data_types import write_string
         return write_varint(4) + write_string(value)
+    if kind == "pose":
+        return write_varint(21) + write_varint(value)
     if kind == "bool":
         return write_varint(8) + write_boolean(value)
     if kind == "uuid":                              # optional
@@ -267,11 +269,12 @@ async def broadcast_teleport(server, entity):
 
 
 async def sync_quick_mobs(server, tick_count: int):
-    """A jump is about as long as the pause between two regular updates: send slimes and rabbits in the air every 3
-    ticks, and running wolves and horses with a rider."""
+    """A jump is about as long as the pause between two regular updates: send slimes, rabbits and goats in the air every
+    3 ticks, and running wolves, ramming goats and horses with a rider."""
     if tick_count % 3 == 0:
         for mob in server.entity_manager.of_kind("mob"):
             if (mob.airborne or mob.passenger is not None or (mob.mob_type == "rabbit" and mob.hop_wait > 7)
+                    or (mob.goat is not None and mob.goat.ram is not None and mob.goat.ram.edge is not None)
                     or (mob.mob_type == "wolf" and (abs(mob.vx) > 0.05 or abs(mob.vz) > 0.05))):
                 await broadcast_teleport(server, mob)
 

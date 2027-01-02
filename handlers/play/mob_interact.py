@@ -63,18 +63,20 @@ async def _use(conn, server, mob, hand: int, stack) -> bool:
                 await _consume(conn, server, hand)
                 await animals.play_sound(server, mob, "entity.mooshroom.eat", 2.0, 1.0)
             return True
-    if mob.mob_type in ("cow", "mooshroom") and stack.item_id == "minecraft:bucket" and mob.age >= 0:
+    if mob.mob_type in ("cow", "mooshroom", "goat") and stack.item_id == "minecraft:bucket" and mob.age >= 0:
         return await _milk(conn, server, mob, hand)
     if mob.mob_type == "sheep" and stack.item_id == "minecraft:shears":
         return await _shear(conn, server, mob, hand, stack)
     if animals.is_food(mob, stack.item_id):
         if mob.age == 0 and mob.in_love <= 0:
             await _consume(conn, server, hand)
+            await _eating_sound(server, mob)
             animals.fall_in_love(mob, conn, server)
             await _swing(conn, server, hand)
             return True
         if mob.age < 0:                         # the client shows the particles itself
             await _consume(conn, server, hand)
+            await _eating_sound(server, mob)
             animals.age_up(mob, animals.feeding_seconds(mob.age), True)
             return True
     if mob.mob_type == "sheep":
@@ -162,11 +164,20 @@ async def _swing(conn, server, hand: int) -> None:
 
 
 async def _milk(conn, server, mob, hand: int) -> bool:
+    from world.goat import sound as goat_sound
     from world.buckets import _exchange
     from world.inventory import ItemStack
-    await animals.play_sound(server, mob, "entity.cow.milk", 1.0, 1.0, SOUND_PLAYERS, exclude=conn)
+    sound = "entity.cow.milk" if mob.goat is None else goat_sound(mob, "milk")
+    await animals.play_sound(server, mob, sound, 1.0, 1.0, SOUND_PLAYERS, exclude=conn)
     await _exchange(conn, server, hand, ItemStack("minecraft:milk_bucket", 1))
     return True
+
+
+async def _eating_sound(server, mob) -> None:
+    """Goat.mobInteract; most animals eat silently"""
+    if mob.goat is not None:
+        from world.goat import sound
+        await animals.play_sound(server, mob, sound(mob, "eat"), 1.0, _rng.uniform(0.8, 1.2))
 
 
 async def _shear(conn, server, mob, hand: int, stack) -> bool:
