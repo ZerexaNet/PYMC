@@ -83,6 +83,16 @@ class Handling(test_horses.Riding):
         self.tick()
         self.assertEqual(mob.equipment_version, version + 1)
 
+    def test_shift_puts_on_one_carpet_of_a_stack(self):
+        from world.inventory_interactions import _click_shift
+        conn = self.player()
+        conn.sneaking = True
+        mob = self.llama(owner=conn)
+        self.click(conn, mob)
+        conn.inventory_obj.set_slot(3, ItemStack("minecraft:red_carpet", 64))
+        _click_shift(conn, conn._open_window_id, ("player", 3))
+        self.assertEqual((mob.saddlebags.items[1].count, conn.inventory_obj.get_slot(3).count), (1, 63))
+
     def test_it_does_not_rear_or_graze(self):
         conn = self.player("stick", 1)
         mob = self.llama()
