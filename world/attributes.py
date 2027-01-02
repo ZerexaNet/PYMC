@@ -67,6 +67,11 @@ SUPPLIERS["rabbit"] = _MOB | {"generic.max_health": 3.0, "generic.movement_speed
                               "generic.attack_damage": 3.0}
 SUPPLIERS["wolf"] = _MOB | {"generic.max_health": 8.0, "generic.movement_speed": 0.30000001192092896,
                             "generic.attack_damage": 4.0}
+SUPPLIERS["horse"] = _MOB | {"generic.jump_strength": 0.7, "generic.max_health": 53.0,
+                             "generic.movement_speed": 0.22499999403953552, "generic.step_height": 1.0,
+                             "generic.safe_fall_distance": 6.0, "generic.fall_damage_multiplier": 0.5}
+SUPPLIERS["donkey"] = SUPPLIERS["mule"] = SUPPLIERS["horse"] | {"generic.movement_speed": 0.17499999701976776,
+                                                                "generic.jump_strength": 0.5}
 SUPPLIERS["enderman"] = _MONSTER | {"generic.max_health": 40.0, "generic.movement_speed": 0.30000001192092896,
                                     "generic.attack_damage": 7.0, "generic.follow_range": 64.0,
                                     "generic.step_height": 1.0}

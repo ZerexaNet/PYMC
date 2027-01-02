@@ -261,6 +261,11 @@ def _after_armor(entity, amount: float, damage_type: str) -> float:
     worn = armor_items(entity)
     if damage_type not in damage_tag("bypasses_armor"):
         points, toughness = armor_totals(worn)
+        if getattr(entity, "saddlebags", None) is not None:
+            from world.horse import ARMOR, BODY_ARMOR, stack_in
+            barding = stack_in(entity, ARMOR)
+            if barding is not None:
+                points, toughness = BODY_ARMOR[barding.item_id]
         amount = apply_armor(amount, min(30.0, points + attributes.value("generic.armor")),
                              min(20.0, toughness + attributes.value("generic.armor_toughness")))
     if damage_type not in damage_tag("bypasses_enchantments") and any(worn):
@@ -354,6 +359,13 @@ def damage_mob(server, entity, amount: float, source=None, damage_type: str | No
     if equipped and getattr(entity, "age", 0) >= 0:
         from world.mob_equipment import drops as equipment_drops
         for stack in equipment_drops(entity, killer):
+            item = server.entity_manager.create_item(
+                entity.x, entity.y + 0.3, entity.z, stack.item_id, stack.count, stack)
+            item.pickup_delay = 10
+
+    if getattr(entity, "saddlebags", None) is not None:
+        from world.horse import drops as horse_drops
+        for stack in horse_drops(entity):
             item = server.entity_manager.create_item(
                 entity.x, entity.y + 0.3, entity.z, stack.item_id, stack.count, stack)
             item.pickup_delay = 10

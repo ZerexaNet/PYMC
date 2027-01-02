@@ -72,6 +72,8 @@ async def _handle_player_position(conn: Connection, payload: bytes, server):
     """处理 Player Position (0x1C)。"""
     if len(payload) < 25:  # 3*double + byte
         return
+    if getattr(conn, "vehicle", None) is not None:  # the vehicle decides where its passenger is
+        return
     offset = 0
     x, offset = read_double(payload, offset)
     y, offset = read_double(payload, offset)
@@ -98,6 +100,9 @@ async def _handle_player_position_rotation(conn: Connection, payload: bytes,
                                             server):
     """处理 Player Position and Rotation (0x1D)。"""
     if len(payload) < 33:  # 3*double + 2*float + byte
+        return
+    if getattr(conn, "vehicle", None) is not None:
+        await _handle_player_rotation(conn, payload[24:], server)
         return
     offset = 0
     x, offset = read_double(payload, offset)

@@ -2,7 +2,7 @@
 
 AgeableMob, Animal, BreedGoal, TemptGoal, FollowParentGoal, EatBlockGoal and Chicken.aiStep. ``tick`` runs for every
 living animal, ``goals`` decides the movement when one of these goals is active; otherwise the usual AI (native or
-Python) runs. Rabbits and wolves have more goals: world/rabbit.py, world/wolf.py.
+Python) runs. Rabbits, wolves and horses have more goals: world/rabbit.py, world/wolf.py, world/horse.py.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import uuid
 from dataclasses import dataclass
 from functools import lru_cache
 
-from . import rabbit, wolf
+from . import horse, rabbit, wolf
 
 BABY_AGE = -24000               # AgeableMob.BABY_START_AGE
 BREED_COOLDOWN = 6000
@@ -30,6 +30,7 @@ class Species:
     follow_speed: float
     also_tempts: frozenset = frozenset()
     breed_speed: float = 1.0
+    tempted_by: str = ""        # item tag, when it is not the food
 
 
 SPECIES = {
@@ -40,7 +41,7 @@ SPECIES = {
     # their babies do not follow the parents, and wolves only beg
     "rabbit": Species("rabbit_food", rabbit.factor(1.0), 0.0, breed_speed=rabbit.factor(0.8)),
     "wolf": Species("wolf_food", 0.0, 0.0),
-}
+} | dict.fromkeys(horse.KINDS, Species("horse_food", horse.factor(1.25), 1.0, tempted_by="horse_tempt_items"))
 
 
 @lru_cache(maxsize=None)
@@ -90,13 +91,15 @@ def fall_in_love(mob, player, server) -> None:
 
 
 def finalize_spawn(mob, rng, group: dict, server=None) -> None:
-    """AgeableMob.finalizeSpawn: from the second animal of a group on, 1 in 20 is a baby (every rabbit, no wolf). Sheep.finalizeSpawn: the
-    colour of a sheep that did not come from breeding or from saved data. See spawning.finalize_spawn."""
+    """AgeableMob.finalizeSpawn: from the second animal of a group on, 1 in 20 is a baby (every rabbit, no wolf, 1 in 5
+    donkeys). Sheep.finalizeSpawn: the colour of a sheep that did not come from breeding or from saved data. See spawning.finalize_spawn."""
     if mob.animal is not None:
-        chance = {"rabbit": 1.0, "wolf": -1.0}.get(mob.mob_type, 0.05)
+        chance = {"rabbit": 1.0, "wolf": -1.0, "donkey": 0.2, "mule": 0.2}.get(mob.mob_type, 0.05)
         if group.get("animals", 0) > 0 and rng.random() <= chance:
             set_age(mob, BABY_AGE)
         group["animals"] = group.get("animals", 0) + 1
+    if mob.mob_type in horse.KINDS:
+        horse.finalize_spawn(mob, rng, group)
     if mob.mob_type == "rabbit":
         mob.coat = group.setdefault("coat", rabbit.random_coat(mob, server, rng))
     if mob.mob_type == "wolf":
@@ -115,6 +118,8 @@ def tick(mob, server) -> None:
         mob.age -= 1
     if mob.in_love > 0:
         mob.in_love = 0 if mob.age != 0 else mob.in_love - 1
+    if mob.saddlebags is not None:
+        horse.tick(mob, server)
     if mob.mob_type == "chicken":
         if not mob.on_ground and mob.vy < 0:
             mob.vy *= 0.6
@@ -162,12 +167,14 @@ def goals(mob, server) -> bool:
     return bool(active)
 
 
-PANIC_SPEED = {"pig": 1.25, "cow": 2.0, "sheep": 1.25, "chicken": 1.4, "rabbit": rabbit.factor(2.2), "wolf": 1.5}
+PANIC_SPEED = {"pig": 1.25, "cow": 2.0, "sheep": 1.25, "chicken": 1.4, "rabbit": rabbit.factor(2.2), "wolf": 1.5,
+               **dict.fromkeys(horse.KINDS, horse.factor(1.2))}
 
 
 def _panic(mob, server) -> bool:
     """PanicGoal: run to random places within 5 blocks for as long as the last damage is remembered"""
     from . import pathfinding
+    from .fleeing import place_near
     if mob.panic_ticks > 0:
         mob.panic_ticks -= 1
     if mob.panic_to is None and mob.panic_ticks <= 0:
@@ -180,19 +187,13 @@ def _panic(mob, server) -> bool:
     mob.panic_to = None
     if mob.panic_ticks <= 0:
         return False
-    view = pathfinding.view_of(server)
-    for _ in range(10):                             # DefaultRandomPos.getPos(mob, 5, 4)
-        x, z = mob.x + _rng.randint(-5, 5), mob.z + _rng.randint(-5, 5)
-        y = pathfinding.settle(view, math.floor(x), math.floor(mob.y + 0.5), math.floor(z))
-        if (math.hypot(x - mob.x, z - mob.z) < 1.0 or abs(y - mob.y) > 4.5
-                or view.walk(math.floor(x), y, math.floor(z)) != pathfinding.WALKABLE):
-            continue
-        if pathfinding.plan(mob, server, x, y, z) is None:
-            return True
-        mob.panic_to = x, z
+    place = place_near(mob, server, 5, 4, _rng)
+    if place is None:
+        return False
+    if pathfinding.plan(mob, server, *place) is not None:
+        mob.panic_to = place[0], place[2]
         pathfinding.follow(mob, speed)
-        return True
-    return False
+    return True
 
 
 def _walk_to(mob, target, factor: float, stop_squared: float, server) -> None:
@@ -211,12 +212,20 @@ def _others(mob, server):
             if other.mob_type == mob.mob_type and other is not mob and other.health > 0] if manager is not None else []
 
 
+def _mates(mob, server) -> list:
+    """Animal.canMate, but for the love"""
+    if mob.mob_type in horse.KINDS:
+        from .fleeing import mobs_by_type
+        found = mobs_by_type(server)
+        return [other for kind in ("horse", "donkey") for other in found.get(kind, ()) if horse.can_mate(mob, other)]
+    return [other for other in _others(mob, server) if mob.mob_type != "wolf" or wolf.can_mate(mob, other)]
+
+
 def _breed(mob, server) -> bool:
     partner = mob.partner
     if partner is None or not partner.alive or partner.health <= 0 or partner.in_love <= 0:
         mob.love_time = 0
-        near = [(d, other) for other in _others(mob, server) if other.in_love > 0
-                and (mob.mob_type != "wolf" or wolf.can_mate(mob, other))
+        near = [(d, other) for other in _mates(mob, server) if other.in_love > 0
                 and (d := mob.distance_squared_to(other.x, other.y, other.z)) <= 64.0]
         partner = mob.partner = min(near, key=lambda pair: pair[0])[1] if near else None
         if partner is None:
@@ -252,8 +261,11 @@ def breed(mob, partner, server) -> None:
 def offspring(mob, partner, server):
     """getBreedOffspring, as a baby. The caller places it and adds it to the world."""
     from .entities import MobEntity
-    child = MobEntity(server.get_next_entity_id(), mob.x, mob.y, mob.z, mob.mob_type)
-    if mob.mob_type == "sheep":
+    child = MobEntity(server.get_next_entity_id(), mob.x, mob.y, mob.z,
+                      horse.child_type(mob, partner))
+    if mob.mob_type in horse.KINDS:
+        horse.inherit(child, mob, partner)
+    elif mob.mob_type == "sheep":
         child.color = _mixed(mob.color, partner.color)
     elif mob.mob_type == "rabbit":
         child.coat = rabbit.child_coat(mob, partner, server)
@@ -305,7 +317,7 @@ def _tempt(mob, server) -> bool:
         return False
     best, best_distance = None, math.inf
     for player, items in players:
-        if items.isdisjoint(item_tag(mob.animal.food)) and items.isdisjoint(mob.animal.also_tempts):
+        if items.isdisjoint(item_tag(mob.animal.tempted_by or mob.animal.food)) and items.isdisjoint(mob.animal.also_tempts):
             continue
         reach = 8.0 if getattr(player, "sneaking", False) else 10.0             # LivingEntity.getVisibilityPercent
         distance = mob.distance_squared_to(player.x, player.y, player.z)

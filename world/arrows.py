@@ -178,7 +178,7 @@ class ArrowEntity(Entity):
         from .block_shapes import clip_box
         nearest = None
         for entity in _targets(server):
-            if entity is self.owner and not self.left_owner:
+            if not self.left_owner and (entity is self.owner or entity is getattr(self.owner, "vehicle", None)):
                 continue
             if abs(entity.x - self.x) > 12.0 or abs(entity.z - self.z) > 12.0:
                 continue

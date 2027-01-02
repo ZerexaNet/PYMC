@@ -4,7 +4,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from . import (animals, enderman, hunting, mob_equipment, mob_physics, monsters, pathfinding, rabbit, skeleton, slime,
+from . import (animals, enderman, horse, hunting, mob_equipment, mob_physics, monsters, pathfinding, rabbit, skeleton, slime,
                wolf)
 from .blocks import AIR, WATER, LAVA, FIRE, SOUL_FIRE, POWDER_SNOW, POWDER_SNOW_CAULDRON
 
@@ -114,6 +114,11 @@ MOB_PROFILES["rabbit"] = {                         # world/rabbit.py: the speed 
 MOB_PROFILES["wolf"] = {
     "category": "passive", "health": 8.0, "speed": 0.19, "wander_interval": 120, "look_range": 8.0, "height": 0.85,
     "follow_range": 16.0, "attack_damage": 4.0, "drops": [], "xp": (1, 3)}
+MOB_PROFILES["horse"] = {                          # world/horse.py: its speed counts twice, like in vanilla
+    "category": "passive", "health": 53.0, "speed": 0.108, "stroll": 0.49, "wander_interval": 120, "look_range": 6.0,
+    "height": 1.6, "drops": [("minecraft:leather", 0, 2)], "xp": (1, 3)}
+MOB_PROFILES["donkey"] = MOB_PROFILES["horse"] | {"speed": 0.065, "height": 1.5}
+MOB_PROFILES["mule"] = MOB_PROFILES["horse"] | {"speed": 0.065}
 MOB_PROFILES["husk"] = MOB_PROFILES["zombie_villager"] = MOB_PROFILES["zombie"]
 MOB_PROFILES["stray"] = MOB_PROFILES["skeleton"]
 MOB_PROFILES["bogged"] = MOB_PROFILES["skeleton"] | {"health": 16.0}
@@ -121,6 +126,7 @@ MOB_PROFILES["bogged"] = MOB_PROFILES["skeleton"] | {"health": 16.0}
 
 _OWN_AI = ({"slime": slime.goals, "enderman": enderman.goals, "creeper": hunting.goals, "spider": hunting.goals,
             "rabbit": rabbit.goals, "wolf": wolf.goals}
+           | dict.fromkeys(horse.KINDS, horse.goals)
            | dict.fromkeys(monsters.ZOMBIES, hunting.goals) | dict.fromkeys(monsters.SKELETONS, skeleton.goals))
 
 
@@ -308,7 +314,7 @@ class MobEntity(Entity):
         self.nav = pathfinding.Navigation()
         self.flees_from = self.flees_to = None      # world/fleeing.py
         # rabbits and wolves: what the fur looks like
-        self.coat = {"rabbit": "brown", "wolf": "pale"}.get(mob_type)
+        self.coat = {"rabbit": "brown", "wolf": "pale", "horse": 0}.get(mob_type)
         self.hop_speed = self.hop_power = 0.0
         self.hop_wait, self.raid_wait, self.raid_ticks = 0, random.randrange(400), 0
         self.more_carrots, self.field = 0, None
@@ -317,6 +323,14 @@ class MobEntity(Entity):
         self.collar, self.interested, self.wet, self.follows = "red", False, False, False
         self.anger_ticks, self.angry_at = 0, None
         self.prey, self.prey_why = None, 99         # a player or a mob
+        # horses; the counters are ticks, 0: no
+        self.saddlebags = horse.Saddlebags(mob_type) if mob_type in horse.KINDS else None
+        self.passenger = None                       # a player: world/riding.py
+        self.throws_off, self.fallen, self.last_fall = False, 0.0, 0.0
+        self.ridden = -1, 0.0                       # tick, how far its rider moved it in that tick
+        self.temper, self.bred, self.worn, self.crazy_to = 0, False, (None, None), None
+        self.grazing = self.rearing = self.mouth_open = 0
+        self.next_rear = -400
         self.in_water = self.hit_wall = False
         self.support = None                         # the block it stands on: mob_physics.move
         self.strolling = False                      # the native AI walks it to target_x, target_z
@@ -333,6 +347,11 @@ class MobEntity(Entity):
     def baby(self) -> bool:
         """LivingEntity.isBaby"""
         return self.age < 0 or self.baby_zombie
+
+    @property
+    def steered(self) -> bool:
+        """LivingEntity.getControllingPassenger: the client of the rider moves it"""
+        return self.passenger is not None and horse.saddled(self)
 
     def set_health(self, health: float) -> None:
         """LivingEntity.setHealth"""
@@ -358,6 +377,9 @@ class MobEntity(Entity):
             return ((17, "byte", (1 if self.sits else 0) | (4 if self.tame else 0)), (18, "uuid", self.owner),
                     (19, "bool", self.interested), (20, "dye", self.collar), (21, "int", self.anger_ticks),
                     (22, "wolf_variant", self.coat))
+        if self.saddlebags is not None:
+            return ((17, "byte", horse.flags(self)),
+                    (18, "int", self.coat) if self.mob_type == "horse" else (18, "bool", horse.chested(self)))
         return ()
 
     def refresh_profile(self) -> None:
@@ -368,6 +390,8 @@ class MobEntity(Entity):
         if "speed" in base:                         # PyMC's own unit: scaled by the attribute
             name = "generic.movement_speed"
             self.speed_factor = values.value(name) / values.default(name) * (1.5 if self.baby_zombie else 1.0)
+            if self.saddlebags is not None:
+                self.speed_factor **= 2
             self.profile["speed"] = base["speed"] * self.speed_factor
         for key, name in (("follow_range", "generic.follow_range"), ("attack_damage", "generic.attack_damage")):
             if key in base and name in values.instances:
@@ -422,7 +446,8 @@ class MobEntity(Entity):
         elif self.strolling:                        # the native AI knows no blocks
             pathfinding.stroll(self, server)
         self.strolling = False
-        mob_physics.move(self, server)
+        if not self.steered:
+            mob_physics.move(self, server)
         self.metadata["health"] = self.health
         self.metadata["aggressive"] = self.aggressive_ticks > 0
 

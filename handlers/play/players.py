@@ -205,6 +205,12 @@ async def send_player_spawn(observer: Connection, player: Connection):
         pid = get_clientbound_packet(observer.protocol_version, "entity_equipment")
         if pid is not None:
             await observer.send_packet(pid, equipment)
+    vehicle = getattr(player, "vehicle", None)
+    if vehicle is not None and vehicle.entity_id in observer.tracked_entities:
+        from handlers.play.entities import build_passengers_payload
+        pid = get_clientbound_packet(observer.protocol_version, "set_passengers")
+        if pid is not None:
+            await observer.send_packet(pid, build_passengers_payload(vehicle))
 
 
 async def sync_player_visibility(server, new_conn: Connection):

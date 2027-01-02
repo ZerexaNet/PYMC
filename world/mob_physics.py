@@ -7,7 +7,8 @@ import random
 
 from .block_shapes import _boxes_by_state, collision_boxes
 
-WIDTHS = {"pig": 0.9, "cow": 0.9, "sheep": 0.9, "chicken": 0.4, "rabbit": 0.4, "spider": 1.4}
+WIDTHS = {"pig": 0.9, "cow": 0.9, "sheep": 0.9, "chicken": 0.4, "rabbit": 0.4, "spider": 1.4,
+          "horse": 1.3964844, "donkey": 1.3964844, "mule": 1.3964844}
 STEP = 0.6
 JUMP = 0.42 + 0.08                                  # move() takes the gravity off first
 # no FloatGoal: they walk on the ground of the water
@@ -73,9 +74,42 @@ def in_water(mob, server) -> bool:
     return type_of(server.get_block_at(math.floor(mob.x), math.floor(mob.y), math.floor(mob.z))) == WATER
 
 
+def step_of(mob) -> float:
+    """generic.step_height"""
+    return 1.0 if mob.saddlebags is not None else STEP
+
+
+def is_free(server, mob, x: float, y: float, z: float, margin: float = 0.0) -> bool:
+    """Level.noCollision for its box at a place, smaller by ``margin`` on every side"""
+    half, height = width_of(mob) / 2 - margin, float(mob.profile.get("height", 1.8))
+    return not collisions(server, x - half, y + margin, z - half, x + half, y + height - margin, z + half)
+
+
+def collide(server, mob, vx: float, vy: float, vz: float) -> tuple[float, float, float, bool]:
+    """Entity.collide: (how far it gets on x, its new y, how far on z, whether it stands on something)"""
+    half, height, step = width_of(mob) / 2, float(mob.profile.get("height", 1.8)), step_of(mob)
+    x0, y0, z0 = mob.x - half, mob.y, mob.z - half
+    walks = vx != 0.0 or vz != 0.0
+    boxes = collisions(server, x0 + min(vx, 0.0) - 0.01, y0 + min(vy, 0.0) - 0.01, z0 + min(vz, 0.0) - 0.01,
+                       x0 + 2 * half + max(vx, 0.0) + 0.01, y0 + height + max(vy, step if walks else 0.0) + 0.01,
+                       z0 + 2 * half + max(vz, 0.0) + 0.01)
+    mine = [x0, y0, z0, x0 + 2 * half, y0 + height, z0 + 2 * half]
+    start = list(mine)
+    dy = _clip(boxes, mine, 1, vy)
+    dx, dz = _slide(boxes, mine, vx, vz)
+    landed = vy < 0.0 and dy != vy
+    if (dx != vx or dz != vz) and (landed or mob.on_ground):        # onto slabs, stairs, carpets
+        raised = start
+        _clip(boxes, raised, 1, step)
+        sx, sz = _slide(boxes, raised, vx, vz)
+        if sx * sx + sz * sz > dx * dx + dz * dz + _EPSILON:
+            _clip(boxes, raised, 1, mob.y - raised[1] + min(dy, 0.0))
+            dx, dz, mine, landed = sx, sz, raised, True
+    return dx, mine[1], dz, landed
+
+
 def move(mob, server) -> None:
     """One tick of gravity and movement with the mob's velocity."""
-    half, height = width_of(mob) / 2, float(mob.profile.get("height", 1.8))
     place = mob.x, mob.y, mob.z
     if (mob.on_ground and mob.support is not None and mob.support[1] == place and abs(mob.vx) < 0.003 and abs(mob.vz) < 0.003 and mob.vy <= 0.0
             and server.get_block_at(*mob.support[0]) == mob.support[2] and not in_water(mob, server)):
@@ -91,30 +125,15 @@ def move(mob, server) -> None:
     elif not mob.no_gravity:
         mob.vy -= 0.08
     vx, vy, vz = mob.vx, max(-3.92, min(3.92, mob.vy)), mob.vz
-    x0, y0, z0 = mob.x - half, mob.y, mob.z - half
     walks = vx != 0.0 or vz != 0.0
-    boxes = collisions(server, x0 + min(vx, 0.0) - 0.01, y0 + min(vy, 0.0) - 0.01, z0 + min(vz, 0.0) - 0.01,
-                       x0 + 2 * half + max(vx, 0.0) + 0.01, y0 + height + max(vy, STEP if walks else 0.0) + 0.01,
-                       z0 + 2 * half + max(vz, 0.0) + 0.01)
-    mine = [x0, y0, z0, x0 + 2 * half, y0 + height, z0 + 2 * half]
-    start = list(mine)
-    dy = _clip(boxes, mine, 1, vy)
-    dx, dz = _slide(boxes, mine, vx, vz)
-    landed = vy < 0.0 and dy != vy
+    dx, new_y, dz, landed = collide(server, mob, vx, vy, vz)
+    stopped = new_y != mob.y + vy
     blocked = dx != vx or dz != vz
-    if blocked and (landed or mob.on_ground):       # Entity.collide: onto slabs, stairs, carpets
-        raised = start
-        _clip(boxes, raised, 1, STEP)
-        sx, sz = _slide(boxes, raised, vx, vz)
-        if sx * sx + sz * sz > dx * dx + dz * dz + _EPSILON:
-            _clip(boxes, raised, 1, mob.y - raised[1] + min(dy, 0.0))
-            dx, dz, mine, landed = sx, sz, raised, True
-            blocked = dx != vx or dz != vz
-    mob.x, mob.y, mob.z = mob.x + dx, mine[1], mob.z + dz
+    mob.x, mob.y, mob.z = mob.x + dx, new_y, mob.z + dz
     mob.hit_wall = blocked
     mob.on_ground = landed
     mob.vx, mob.vz = (vx if dx == vx else 0.0), (vz if dz == vz else 0.0)
-    mob.vy = 0.0 if dy != vy else vy
+    mob.vy = 0.0 if stopped else vy
     mob.support = None
     if landed:
         mob.vx *= 0.75

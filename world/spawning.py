@@ -7,7 +7,7 @@
 #   * monsters try a random height between the bottom of the world and the surface, so they also spawn in caves.
 #     They need block light 0 and, by chance, a sky light of 0 to 7; never in peaceful;
 #   * animals spawn on grass (some also on snow, sand, ...) in light 9 or more;
-#   * groups walk up to 5 blocks per step from the first position, at most 4 mobs per attempt;
+#   * groups walk up to 5 blocks per step from the first position, at most 4 to 8 mobs per attempt;
 #   * not within 24 blocks of a player or of the world spawn, nor further than 128 from every player;
 #   * caps: 70 monsters and 10 animals per 289 chunks around the players, and per player nearby;
 #   * despawn: a monster with no player within 128 blocks is removed, further than 32 blocks from every player
@@ -32,7 +32,7 @@ from .blocks import AIR, GRASS_BLOCK
 
 HOSTILE = ("zombie", "skeleton", "creeper", "spider", "husk", "stray", "bogged", "zombie_villager", "slime",
            "enderman")
-PASSIVE = ("pig", "cow", "sheep", "chicken", "rabbit", "wolf")
+PASSIVE = ("pig", "cow", "sheep", "chicken", "rabbit", "wolf", "horse", "donkey")
 # block tags rabbits_spawnable_on and wolves_spawnable_on, next to the grass block
 OWN_GROUND = {"rabbit": ("snow", "snow_block", "sand"), "wolf": ("snow", "snow_block", "coarse_dirt", "podzol")}
 CATEGORIES = {"hostile": "monster", "passive": "creature"}
@@ -43,7 +43,7 @@ ATTEMPTS = {"hostile": 144, "passive": 6}       # tries per player and cycle, ea
 MIN_DISTANCE = 24.0         # no spawns closer than this to any player
 CHUNK_RADIUS = 8            # chunks around a player that count and spawn mobs
 FULL_AREA = 17 * 17         # the chunks a cap is for
-MAX_CLUSTER = 4             # Mob.getMaxSpawnClusterSize; wolves: 8
+MAX_CLUSTER = {"wolf": 8, "horse": 6, "donkey": 6}      # Mob.getMaxSpawnClusterSize; the others: 4
 HOSTILE_CAP = 70
 PASSIVE_CAP = 10
 DESPAWN_FAR = 128.0         # removed at once beyond this
@@ -141,7 +141,8 @@ def can_spawn(category: str, mob_type: str, feet: int | None, head: int | None, 
 
 def _fits(server, x: int, y: int, z: int, mob_type: str) -> bool:
     """Level.noCollision for the big mobs; the others fit when the block and the one above are free."""
-    side, height = {"spider": (1, 1), "slime": (1, 3), "enderman": (0, 3)}.get(mob_type, (0, 0))
+    side, height = {"spider": (1, 1), "slime": (1, 3), "enderman": (0, 3), "horse": (1, 2),
+                    "donkey": (1, 2)}.get(mob_type, (0, 0))
     around = range(-side, side + 1)
     return all(_passable(server.get_block_at(x + dx, y + dy, z + dz))
                for dy in range(height) for dx in around for dz in around)
@@ -312,7 +313,7 @@ class _Cycle:
                 finalize_spawn(mob, rng, group, server)
                 caps.add(category, x >> 4, z >> 4)
                 spawned += 1
-                if spawned >= (8 if kind == "wolf" else MAX_CLUSTER):
+                if spawned >= MAX_CLUSTER.get(kind, 4):
                     return spawned
         return spawned
 
