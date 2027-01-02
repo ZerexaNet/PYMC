@@ -40,6 +40,9 @@ def _open_container(conn, window_id: int):
 
     if kind == 'entity':
         container = getattr(conn, '_open_entity_container', None)
+        horse = getattr(conn, '_open_horse', None)
+        if horse is not None and horse.saddlebags is container and (not horse.alive or horse.health <= 0):
+            return None                             # world/riding.py closes it in the next tick
         return None if container is None else ('block', container)
 
     if kind == 'lectern':
@@ -437,7 +440,7 @@ def _click_shift(conn, window_id: int, location):
             if not targets:
                 return
             _write_window_slot(conn, location, None)
-            left = _insert_stack_into_slots(item, dest, targets)
+            left = _insert_stack_into_slots(item, dest, targets, _slot_limit(conn, ('block', targets[0]), item))
             _write_window_slot(conn, location, item if left > 0 else None)
             inv.state_id += 1
             return

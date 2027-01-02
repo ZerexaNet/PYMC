@@ -149,17 +149,21 @@ def load(mob, tag: dict) -> None:
                 mob.saddlebags.items[CHEST + slot] = item_from_nbt(entry)[0]
     saddle = item_from_nbt(tag.get("SaddleItem"))[0]
     mob.saddlebags.items[SADDLE] = saddle if saddle is not None and may_place(mob.saddlebags, SADDLE, saddle.item_id) else None
-    mob.saddlebags.items[ARMOR] = item_from_nbt(tag.get("body_armor_item"))[0]
+    armor = item_from_nbt(tag.get("body_armor_item"))[0]
+    mob.saddlebags.items[ARMOR] = armor if armor is not None and may_place(mob.saddlebags, ARMOR, armor.item_id) else None
     mob.worn = _worn(mob)
 
 
 def drops(mob) -> list:
-    """dropEquipment, and the armor: everything, whoever killed it"""
+    """dropEquipment, and the armor: everything, whoever killed it. It carries nothing afterwards."""
     from .inventory import ItemStack
     from .item_properties import get_enchantment_level
     out = [stack for stack in mob.saddlebags.items
            if stack is not None and not stack.is_empty and get_enchantment_level(stack, "vanishing_curse") <= 0]
-    return out + ([ItemStack("minecraft:chest", 1)] if chested(mob) else [])
+    if chested(mob):
+        out.append(ItemStack("minecraft:chest", 1))
+    mob.saddlebags.items = [None, None]
+    return out
 
 
 # ---------------------------------------------------------------- where they come from
@@ -347,6 +351,8 @@ def goals(mob, server) -> bool:
         mob.vx = mob.vz = 0.0
         mob.target_x = mob.target_y = mob.target_z = None
         mob.nav.stop()
+        if mob.steered and not mob.tame and not mob.rearing:
+            _give_in_or_throw(mob, server)          # its rider steers a saddled one even so
         return True
     if mob.passenger is not None and not mob.tame and not (mob.panic_ticks or mob.panic_to):
         _run_around(mob, server)
@@ -361,7 +367,6 @@ def goals(mob, server) -> bool:
 def _run_around(mob, server) -> None:
     """RunAroundLikeCrazyGoal: carries the rider about until it throws them off or is tame"""
     from . import pathfinding as pf
-    from .animals import _queue
     from .fleeing import place_near
     mob.target_x = mob.target_y = mob.target_z = None
     if mob.crazy_to is None and mob.nav.done:
@@ -369,6 +374,11 @@ def _run_around(mob, server) -> None:
     if mob.crazy_to is not None and pf.plan(mob, server, *mob.crazy_to) is not None:
         mob.crazy_to = None
     pf.follow(mob, float(mob.profile["speed"]) * factor(1.2))
+    _give_in_or_throw(mob, server)
+
+
+def _give_in_or_throw(mob, server) -> None:
+    from .animals import _queue
     if (mob.age_ticks + mob.entity_id) % 2 or _rng.randrange(25):
         return
     if _rng.randrange(max_temper(mob)) < mob.temper:
