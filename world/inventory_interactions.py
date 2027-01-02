@@ -440,7 +440,7 @@ def _click_shift(conn, window_id: int, location):
             if not targets:
                 return
             _write_window_slot(conn, location, None)
-            left = _insert_stack_into_slots(item, dest, targets)
+            left = _insert_stack_into_slots(item, dest, targets, _slot_limit(conn, ('block', targets[0]), item))
             _write_window_slot(conn, location, item if left > 0 else None)
             inv.state_id += 1
             return

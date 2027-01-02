@@ -122,7 +122,7 @@ def may_attack(mob, enemy, server) -> bool:
     """Still there, and within reach of TargetGoal"""
     if is_player(enemy):
         from .enderman import _attackable
-        if not _attackable(enemy) or is_owner(mob, enemy) or enemy not in server.get_online_players():
+        if not _attackable(enemy) or (mob.llama is None and is_owner(mob, enemy)) or enemy not in server.get_online_players():
             return False
     elif not enemy.alive or enemy.health <= 0 or server.entity_manager.get_entity(enemy.entity_id) is not enemy:
         return False
@@ -297,6 +297,10 @@ def goals(mob, server) -> bool:
     mob.interested = False
     if (mob.panic_ticks or mob.panic_to) and animals._panic(mob, server):
         return True
+    if not mob.tame and _avoid_llamas(mob, server):
+        _forget(mob)
+        mob.target_x = mob.target_y = mob.target_z = None
+        return True
     _choose(mob, server)
     if _fight(mob, server) or _follow(mob, server) or (mob.in_love > 0 and animals._breed(mob, server)):
         mob.target_x = mob.target_y = mob.target_z = None
@@ -307,6 +311,23 @@ def goals(mob, server) -> bool:
         return True
     mob._tick_passive_ai(server)
     return True
+
+
+def _avoid_llamas(mob, server) -> bool:
+    """WolfAvoidEntityGoal: the stronger the llama, the more often"""
+    from .fleeing import avoid
+    from .horse import factor
+    speed = float(mob.profile["speed"]) * factor(1.5)
+    return avoid(mob, server, _strong_llama, speed, speed)
+
+
+def _strong_llama(mob, server):
+    from .fleeing import mobs_by_type, nearest_seen
+    from .llama import KINDS
+    mobs = mobs_by_type(server)
+    llamas = [other for kind in KINDS for other in mobs.get(kind, ())]
+    found = nearest_seen(mob, llamas, 24.0, server, 3.0) if llamas else None
+    return found if found is not None and found.llama.strength >= _rng.randrange(5) else None
 
 
 def _beg(mob, server) -> bool:

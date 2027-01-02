@@ -43,6 +43,9 @@ def box_of(entity) -> tuple:
         half, height = 0.49, 0.7
     elif entity.kind == "arrow":
         half, height = HALF_WIDTH, HEIGHT
+    elif entity.kind == "llama_spit":
+        half = height = entity.profile["height"]
+        half /= 2
     else:
         from .mob_physics import width_of
         half, height = width_of(entity) / 2, float(entity.profile.get("height", 1.8))
@@ -58,6 +61,8 @@ def _grow(box, by: float) -> tuple:
 
 
 class ArrowEntity(Entity):
+    damage_type, reason_suffix = "minecraft:arrow", "的箭"
+
     def __init__(self, entity_id: int, x: float, y: float, z: float, stack=None, weapon=None, owner=None):
         super().__init__(entity_id=entity_id, kind="arrow", x=x, y=y, z=z)
         from .effects import potion_effects
@@ -93,20 +98,27 @@ class ArrowEntity(Entity):
         self.yaw = math.degrees(math.atan2(self.vx, self.vz))
         self.pitch = math.degrees(math.atan2(self.vy, math.hypot(self.vx, self.vz)))
 
-    def tick(self, server) -> None:
-        super().tick(server)
-        from .vibrations import _in_water, post
+    def begin_tick(self, server) -> bool:
+        """Projectile.tick. False when it is gone."""
+        Entity.tick(self, server)
+        from .vibrations import post
         storage = getattr(server, "entity_storage", None)
         if self.y < -128 or (storage is not None
                              and (math.floor(self.x) >> 4, math.floor(self.z) >> 4) not in storage.active):
             self.alive = False
-            return
+            return False
         if not self.shot:
             self.shot = True
             post(server, "projectile_shoot", (self.x, self.y, self.z), self.owner)
         if not self.left_owner:
             self.left_owner = self._has_left_owner()
+        return True
+
+    def tick(self, server) -> None:
+        if not self.begin_tick(server):
+            return
         from .block_shapes import collision_boxes, raycast
+        from .vibrations import _in_water
         events = server.entity_manager.mob_events
         at = math.floor(self.x), math.floor(self.y), math.floor(self.z)
         state = server.get_block_at(*at) or 0
@@ -476,7 +488,7 @@ def death_reason(arrow) -> str:
     owner = arrow.owner
     name = "arrow" if owner is None else (
         f"player:{owner.username}" if hasattr(owner, "inventory_obj") else owner.mob_type)
-    return name + "的箭"
+    return name + arrow.reason_suffix
 
 
 async def _hurt_player(server, arrow, player, damage: float) -> bool:
@@ -501,12 +513,12 @@ async def _hurt_mob(server, arrow, mob, damage: float) -> bool:
     from handlers.play.combat import _broadcast_entity_hurt, damage_mob
     from .advancement_triggers import fire
     owner, before = arrow.owner, mob.health + mob.absorption
-    killed = damage_mob(server, mob, damage, source=owner, damage_type="minecraft:arrow", direct=arrow)
+    killed = damage_mob(server, mob, damage, source=owner, damage_type=arrow.damage_type, direct=arrow)
     if not killed and mob.health + mob.absorption >= before:
         return False
     if hasattr(owner, "inventory_obj"):
         fire(owner, "player_hurt_entity", server, entity=mob, damage="arrow", direct=arrow)
-    await _broadcast_entity_hurt(server, mob.entity_id, mob.x, mob.z, attacker=owner, damage_type="minecraft:arrow",
+    await _broadcast_entity_hurt(server, mob.entity_id, mob.x, mob.z, attacker=owner, damage_type=arrow.damage_type,
                                  dead=killed, direct=arrow)
     return True
 
@@ -611,7 +623,7 @@ async def _on_projectile_hit(server, arrow, pos, face: str, point, name: str, pr
         strength = target_strength(pos, face, point)
         engine = getattr(server, "redstone_engine", None)
         if engine is not None:
-            engine.on_projectile_hit(*pos, strength, 20)
+            engine.on_projectile_hit(*pos, strength, 20 if arrow.kind == "arrow" else 8)
         if player is not None:
             fire(player, "target_hit", server, entity=arrow, strength=strength)
     elif kind == "bell":

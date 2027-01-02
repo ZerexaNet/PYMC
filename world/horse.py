@@ -1,6 +1,6 @@
-"""Horses, donkeys and mules: taming, food, saddle, armor and chest (vanilla 1.21.1 AbstractHorse and its subclasses).
+"""Horses, donkeys, mules and llamas: taming, food, saddle, armor and chest (vanilla 1.21.1 AbstractHorse and its subclasses).
 
-Who sits on them and how they are steered: world/riding.py.
+Who sits on them and how they are steered: world/riding.py. What only llamas do: world/llama.py.
 """
 
 from __future__ import annotations
@@ -9,10 +9,12 @@ import math
 import random
 from dataclasses import dataclass, field
 
-KINDS = ("horse", "donkey", "mule")
-CHESTED = ("donkey", "mule")
+from . import llama
+
+KINDS = ("horse", "donkey", "mule", *llama.KINDS)
+CHESTED = KINDS[1:]
 SADDLE, ARMOR, CHEST = 0, 1, 2                      # slots of the menu
-CHEST_SLOTS, CHEST_COLUMNS = 15, 5
+CHEST_ROWS, CHEST_COLUMNS = 3, 5
 MAX_TEMPER = 100
 COLORS, MARKINGS = 7, 5
 EVENT_SMOKE, EVENT_HEARTS = 6, 7
@@ -39,7 +41,7 @@ def factor(modifier: float) -> float:
 @dataclass
 class Saddlebags:
     """What a horse wears and carries, in the order of its menu: saddle, armor, then the chest."""
-    kind: str                                       # horse, donkey or mule
+    kind: str                                       # one of KINDS
     type: str = "horse"                             # for the menu code: world/inventory_interactions.py
     items: list = field(default_factory=lambda: [None, None])
 
@@ -57,11 +59,24 @@ def chested(mob) -> bool:
     return len(mob.saddlebags.items) > CHEST
 
 
+def columns(mob) -> int:
+    """getInventoryColumns of one with a chest"""
+    return CHEST_COLUMNS if mob.llama is None else mob.llama.strength
+
+
+def voice_of(mob) -> str:
+    """The name in its sounds"""
+    return mob.mob_type if mob.llama is None else "llama"
+
+
 def set_chest(mob, chest: bool) -> None:
-    mob.saddlebags.items = mob.saddlebags.items[:CHEST] + [None] * (CHEST_SLOTS if chest else 0)
+    mob.saddlebags.items = mob.saddlebags.items[:CHEST] + [None] * (CHEST_ROWS * columns(mob) if chest else 0)
 
 
 def may_place(bags: Saddlebags, slot: int, item_id: str) -> bool:
+    if bags.kind in llama.KINDS and slot <= ARMOR:
+        from .animals import item_tag
+        return slot == ARMOR and item_id in item_tag("wool_carpets")
     if slot == SADDLE:
         return item_id == "minecraft:saddle"
     return slot > ARMOR or (bags.kind == "horse" and item_id in BODY_ARMOR)
@@ -99,6 +114,10 @@ def save(mob, tag: dict) -> None:
     if mob.mob_type == "horse":
         tag["Variant"] = mob.coat
     else:
+        if mob.llama is not None:
+            tag.update(Variant=mob.coat, Strength=mob.llama.strength)
+        if mob.mob_type == "trader_llama":
+            tag["DespawnDelay"] = mob.llama.stays
         tag["ChestedHorse"] = NbtByte(int(chested(mob)))
         if chested(mob):
             tag["Items"] = [item_to_nbt(stack) | {"Slot": NbtByte(slot)} for slot, stack in
@@ -119,10 +138,14 @@ def load(mob, tag: dict) -> None:
     if mob.mob_type == "horse":
         mob.coat = int(number(tag.get("Variant"))) & 0xFFFF
     else:
+        if mob.llama is not None:
+            mob.llama.strength = llama.clamp_strength(int(number(tag.get("Strength"))))
+            mob.coat = max(0, min(llama.COATS - 1, int(number(tag.get("Variant")))))
+            mob.llama.stays = _as_type(tag.get("DespawnDelay"), mob.llama.stays)
         set_chest(mob, bool(number(tag.get("ChestedHorse"))))
         for entry in tag["Items"] if chested(mob) and isinstance(tag.get("Items"), list) else ():
             slot = int(number(entry.get("Slot"))) & 255 if isinstance(entry, dict) else 255
-            if slot < CHEST_SLOTS:
+            if slot < len(mob.saddlebags.items) - CHEST:
                 mob.saddlebags.items[CHEST + slot] = item_from_nbt(entry)[0]
     saddle = item_from_nbt(tag.get("SaddleItem"))[0]
     mob.saddlebags.items[SADDLE] = saddle if saddle is not None and may_place(mob.saddlebags, SADDLE, saddle.item_id) else None
@@ -158,10 +181,14 @@ def finalize_spawn(mob, rng, group: dict) -> None:
         mob.coat = color | rng.randrange(MARKINGS) << 8
         values.set_base("generic.movement_speed", (0.45 + sum(rng.random() * 0.3 for _ in range(3))) * 0.25)
         values.set_base("generic.jump_strength", 0.4 + sum(rng.random() * 0.2 for _ in range(3)))
+    if mob.llama is not None:
+        llama.finalize_spawn(mob, rng, group)
     mob.set_health(mob.max_health)
 
 
 def can_mate(mob, other) -> bool:
+    if mob.llama is not None:
+        return mob is not other and other.llama is not None and _can_parent(mob) and _can_parent(other)
     return (mob is not other and mob.mob_type in ("horse", "donkey") and other.mob_type in ("horse", "donkey")
             and _can_parent(mob) and _can_parent(other))
 
@@ -171,7 +198,7 @@ def _can_parent(mob) -> bool:
 
 
 def child_type(mob, partner) -> str:
-    return mob.mob_type if mob.mob_type == partner.mob_type else "mule"
+    return mob.mob_type if mob.mob_type == partner.mob_type or mob.llama is not None else "mule"
 
 
 def inherit(child, mob, partner) -> None:
@@ -184,6 +211,8 @@ def inherit(child, mob, partner) -> None:
         roll = _rng.randrange(5)
         marks = mob.coat if roll < 2 else partner.coat if roll < 4 else _rng.randrange(MARKINGS) << 8
         child.coat = color & 0xFF | marks & 0xFF00
+    if child.llama is not None:
+        llama.inherit(child, mob, partner)
     for name, (low, high) in RANGES.items():
         child.attributes.set_base(name, _mixed(_base(mob, name), _base(partner, name), low, high))
     child.set_health(child.max_health)
@@ -210,12 +239,12 @@ def _sound(mob, server, name: str, volume: float = 1.0, pitch: float = 1.0) -> N
 
 
 def _voice(mob, server, name: str) -> None:
-    _sound(mob, server, f"entity.{mob.mob_type}.{name}", 0.8, (_rng.random() - _rng.random()) * 0.2 + 1.0)
+    _sound(mob, server, f"entity.{voice_of(mob)}.{name}", 0.8, (_rng.random() - _rng.random()) * 0.2 + 1.0)
 
 
 def rear(mob) -> None:
-    """standIfPossible"""
-    if mob.ai_enabled:
+    """standIfPossible; llamas cannot"""
+    if mob.ai_enabled and mob.llama is None:
         mob.rearing, mob.grazing = 1, 0
 
 
@@ -235,13 +264,18 @@ def tame(mob, player, server) -> None:
     _queue(server, ("status", mob, EVENT_HEARTS))
 
 
+def max_temper(mob) -> int:
+    return MAX_TEMPER if mob.llama is None else llama.MAX_TEMPER
+
+
 def eat(mob, item_id: str, player, server) -> bool:
     """handleEating: True when it wanted the food"""
     from .animals import age_up, fall_in_love
     from .vibrations import post
-    health, seconds, temper = FOOD.get(item_id, (0.0, 0, 0))
+    foods, love_foods = (FOOD, LOVE_FOOD) if mob.llama is None else (llama.FOOD, llama.LOVE_FOOD)
+    health, seconds, temper = foods.get(item_id, (0.0, 0, 0))
     eaten = False
-    if item_id in LOVE_FOOD and mob.tame and mob.age == 0 and mob.in_love <= 0:
+    if item_id in love_foods and mob.tame and mob.age == 0 and mob.in_love <= 0:
         fall_in_love(mob, player, server)
         eaten = True
     if mob.health < mob.max_health and health > 0.0:
@@ -250,10 +284,12 @@ def eat(mob, item_id: str, player, server) -> bool:
     if mob.age < 0 and seconds > 0:
         age_up(mob, seconds)
         eaten = True
-    if temper > 0 and (eaten or not mob.tame) and mob.temper < MAX_TEMPER:
-        mob.temper = max(0, min(MAX_TEMPER, mob.temper + temper))
+    if temper > 0 and (eaten or not mob.tame) and mob.temper < max_temper(mob):
+        mob.temper = max(0, min(max_temper(mob), mob.temper + temper))
         eaten = True
-    if eaten:
+    if eaten and mob.llama is not None:
+        _sound(mob, server, "entity.llama.eat", 1.0, (_rng.random() - _rng.random()) * 0.2 + 1.0)
+    elif eaten:
         mob.mouth_open = 1
         _voice(mob, server, "eat")
         post(server, "eat", (mob.x, mob.y, mob.z), mob)
@@ -275,7 +311,9 @@ def _check_gear(mob, server) -> None:
         _sound(mob, server, "entity.horse.saddle", 0.5)
     if armor != old_armor:
         mob.equipment_version += 1
-        if armor:
+        if armor and mob.llama is not None:
+            _sound(mob, server, "entity.llama.swag")
+        elif armor:
             material = armor.removeprefix("minecraft:").removesuffix("_horse_armor")
             _sound(mob, server, "item.armor.equip_" + {"golden": "gold"}.get(material, material))
 
@@ -283,6 +321,8 @@ def _check_gear(mob, server) -> None:
 def tick(mob, server) -> None:
     """The parts of aiStep and tick that run even with NoAI"""
     _check_gear(mob, server)
+    if mob.llama is not None:
+        llama.tick(mob)
     rider = mob.passenger
     if rider is not None and (not getattr(rider, "alive", True) or getattr(rider, "_dead", False)
                               or getattr(rider, "vehicle", None) is not mob):
@@ -341,10 +381,10 @@ def _give_in_or_throw(mob, server) -> None:
     from .animals import _queue
     if (mob.age_ticks + mob.entity_id) % 2 or _rng.randrange(25):
         return
-    if _rng.randrange(MAX_TEMPER) < mob.temper:
+    if _rng.randrange(max_temper(mob)) < mob.temper:
         tame(mob, mob.passenger, server)
         return
-    mob.temper = min(MAX_TEMPER, mob.temper + 5)
+    mob.temper = min(max_temper(mob), mob.temper + 5)
     mob.throws_off = True                           # world/riding.py
     make_mad(mob, server)
     _queue(server, ("status", mob, EVENT_SMOKE))

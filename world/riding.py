@@ -14,7 +14,8 @@ from . import horse, minecart
 
 logger = logging.getLogger("PyMC.Riding")
 # the passenger attachment of the vehicle minus the 0.6 of the player
-SEAT = {"horse": 1.44375 - 0.6, "donkey": 1.1125 - 0.6, "mule": 1.2125 - 0.6}
+SEAT = {"horse": 1.44375 - 0.6, "donkey": 1.1125 - 0.6, "mule": 1.2125 - 0.6, "llama": 1.37 - 0.6, "trader_llama": 1.37 - 0.6}
+BEHIND = {"llama": 0.3, "trader_llama": 0.3}         # and how far behind the middle it is
 PLAYER_WIDTH, PLAYER_HEIGHT = 0.6, 1.8
 MAX_MOVE = 10.0                                     # in one tick, all packets together: "moved too quickly"
 SAFE_FALL, FALL_FACTOR = "generic.safe_fall_distance", "generic.fall_damage_multiplier"
@@ -52,7 +53,9 @@ async def get_off(player, server, move: bool = True) -> None:
 
 
 def _seat(mob, player) -> None:
-    player.x, player.y, player.z = mob.x, mob.y + SEAT.get(mob.mob_type, 0.0), mob.z
+    yaw, behind = math.radians(mob.yaw), BEHIND.get(mob.mob_type, 0.0)
+    player.x, player.z = mob.x + math.sin(yaw) * behind, mob.z - math.cos(yaw) * behind
+    player.y = mob.y + SEAT.get(mob.mob_type, 0.0)
     player.fall_start_y = player.y
 
 
@@ -217,7 +220,7 @@ async def open_menu(player, server, mob) -> bool:
     player._open_window_id, player._open_container_pos = window, None
     player._open_container_type, player._open_entity_container = "entity", mob.saddlebags
     player._open_horse = mob
-    await player.send_packet(pid, write_ubyte(window) + write_varint(horse.CHEST_COLUMNS if horse.chested(mob) else 0)
+    await player.send_packet(pid, write_ubyte(window) + write_varint(horse.columns(mob) if horse.chested(mob) else 0)
                              + write_int(mob.entity_id))
     inventory = player.inventory_obj
     await send_container_content(player, window, list(mob.saddlebags.items)

@@ -8,7 +8,8 @@ import random
 from .block_shapes import _boxes_by_state, collision_boxes
 
 WIDTHS = {"pig": 0.9, "cow": 0.9, "mooshroom": 0.9, "polar_bear": 1.4, "goat": 0.9, "fox": 0.6, "sheep": 0.9, "chicken": 0.4,
-          "rabbit": 0.4, "spider": 1.4, "horse": 1.3964844, "donkey": 1.3964844, "mule": 1.3964844}
+          "rabbit": 0.4, "spider": 1.4, "horse": 1.3964844, "donkey": 1.3964844, "mule": 1.3964844,
+          "llama": 0.9, "trader_llama": 0.9}
 STEP = 0.6
 JUMP = 0.42 + 0.08                                  # move() takes the gravity off first
 # no FloatGoal: they walk on the ground of the water

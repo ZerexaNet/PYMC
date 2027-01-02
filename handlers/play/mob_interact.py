@@ -136,7 +136,7 @@ async def _use_on_horse(conn, server, mob, hand: int, stack) -> bool:
             return True
         if mob.mob_type in horse.CHESTED and item == "minecraft:chest" and not horse.chested(mob):
             horse.set_chest(mob, True)
-            await animals.play_sound(server, mob, f"entity.{mob.mob_type}.chest", 1.0,
+            await animals.play_sound(server, mob, f"entity.{horse.voice_of(mob)}.chest", 1.0,
                                      (_rng.random() - _rng.random()) * 0.2 + 1.0)
             await _consume(conn, server, hand)
             return True

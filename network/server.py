@@ -1638,7 +1638,7 @@ class MinecraftServer:
         live_entities = {
             entity.entity_id: entity
             for entity in entities
-            if entity.kind in {"orb", "item", "mob", "lightning_bolt", "tnt", "minecart", "arrow"}
+            if entity.kind in {"orb", "item", "mob", "lightning_bolt", "tnt", "minecart", "arrow", "llama_spit"}
         }
 
         for conn in self.get_online_players():
@@ -1663,7 +1663,7 @@ class MinecraftServer:
                         await _send_generic_entity_spawn(conn, entity)
                     conn.tracked_entities.add(entity.entity_id)
                     continue
-                if entity.kind == "arrow":          # the clients move it themselves (world/arrows.py)
+                if entity.kind in ("arrow", "llama_spit"):      # the clients move it themselves (world/arrows.py)
                     continue
                 # 高频传送包走批量发送, 合并为单次 TCP write
                 from handlers.play.entities import build_entity_teleport_payload

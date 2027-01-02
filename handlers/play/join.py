@@ -575,7 +575,7 @@ def resolve_damage_source(conn: Connection, reason: str):
     把内部伤害原因解析为 (damage_type, 死亡消息组件)。
 
     支持: 环境原因 (见 DAMAGE_SOURCES)、生物类型名 ("zombie")、
-    远程生物 ("skeleton的箭") 以及玩家攻击 ("player:<名字>")。
+    远程生物 ("skeleton的箭"、"llama的口水") 以及玩家攻击 ("player:<名字>")。
     """
     from protocol.gamedata import entity_type_ids
     from protocol.text import translate, player_name
@@ -590,14 +590,14 @@ def resolve_damage_source(conn: Connection, reason: str):
             return "minecraft:arrow", translate("death.attack.arrow", victim, {"text": reason[7:-2]})
         return "minecraft:player_attack", translate(
             "death.attack.player", victim, {"text": reason[7:]})
-    ranged = reason.endswith("的箭")
-    mob = reason[:-2] if ranged else reason
+    ranged, spit = reason.endswith("的箭"), reason.endswith("的口水")
+    mob = reason[:-2] if ranged else reason[:-3] if spit else reason
     mob = mob.split(":")[-1]
     if f"minecraft:{mob}" in entity_type_ids():
         mob_component = {"translate": f"entity.minecraft.{mob}"}
         if ranged:
             return "minecraft:arrow", translate("death.attack.arrow", victim, mob_component)
-        return "minecraft:mob_attack", translate("death.attack.mob", victim, mob_component)
+        return f"minecraft:{'spit' if spit else 'mob_attack'}", translate("death.attack.mob", victim, mob_component)
     return "minecraft:generic", translate("death.attack.generic", victim)
 
 
@@ -671,7 +671,7 @@ async def _damage_player(conn: Connection, amount: float, reason: str, server):
         armor_items = list(inventory.slots[36:40]) if inventory is not None else []
         from_mob = (reason not in DAMAGE_SOURCES and not reason.startswith("player:")
                     and reason != "arrow的箭"            # out of a dispenser
-                    and damage_type in ("minecraft:mob_attack", "minecraft:arrow"))
+                    and damage_type in ("minecraft:mob_attack", "minecraft:arrow", "minecraft:spit"))
         difficulty = str(server.config.get("difficulty", "normal")).lower()
         amount = final_player_damage(amount, reason, armor_items, difficulty, from_mob,
                                      projectile=damage_type == "minecraft:arrow",

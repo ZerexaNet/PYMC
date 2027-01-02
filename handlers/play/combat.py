@@ -265,7 +265,7 @@ def _after_armor(entity, amount: float, damage_type: str) -> float:
             from world.horse import ARMOR, BODY_ARMOR, stack_in
             barding = stack_in(entity, ARMOR)
             if barding is not None:
-                points, toughness = BODY_ARMOR[barding.item_id]
+                points, toughness = BODY_ARMOR.get(barding.item_id, (0, 0.0))
         amount = apply_armor(amount, min(30.0, points + attributes.value("generic.armor")),
                              min(20.0, toughness + attributes.value("generic.armor_toughness")))
     if damage_type not in damage_tag("bypasses_enchantments") and any(worn):
