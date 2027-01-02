@@ -1302,6 +1302,10 @@ class MinecraftServer:
             if player.gamemode not in {"creative", "spectator"}:
                 await _damage_player(player, 5.0, "闪电", self)
         for mob in hit_by(bolt, self.entity_manager.of_kind("mob")):
+            if getattr(mob, "mob_type", None) == "mooshroom":
+                from world.mooshroom import struck
+                struck(mob, self)
+                continue
             damage_mob(self, mob, 5.0, damage_type="minecraft:lightning_bolt")
 
     async def _tick_redstone(self):

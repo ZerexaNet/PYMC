@@ -32,9 +32,10 @@ from .blocks import AIR, GRASS_BLOCK
 
 HOSTILE = ("zombie", "skeleton", "creeper", "spider", "husk", "stray", "bogged", "zombie_villager", "slime",
            "enderman")
-PASSIVE = ("pig", "cow", "sheep", "chicken", "rabbit", "wolf", "horse", "donkey")
+PASSIVE = ("pig", "cow", "sheep", "chicken", "rabbit", "wolf", "horse", "donkey", "mooshroom", "polar_bear")
 # block tags rabbits_spawnable_on and wolves_spawnable_on, next to the grass block
 OWN_GROUND = {"rabbit": ("snow", "snow_block", "sand"), "wolf": ("snow", "snow_block", "coarse_dirt", "podzol")}
+ICE = ("ice", "frosted_ice")                        # only polar bears spawn on it, and only where the sea is frozen
 CATEGORIES = {"hostile": "monster", "passive": "creature"}
 
 SPAWN_INTERVAL = 10         # ticks between spawn cycles
@@ -105,7 +106,7 @@ def _bad_places() -> tuple[frozenset[int], frozenset[int]]:
                 or short in ("lever", "redstone_wire", "redstone_torch", "redstone_wall_torch", "tripwire_hook",
                              "fire", "soul_fire", "wither_rose", "sweet_berry_bush", "powder_snow")):
             inside.add(state)
-        if (short.endswith(("leaves", "glass")) or short in ("bedrock", "barrier", "magma_block")
+        if (short.endswith(("leaves", "glass")) or short in ("bedrock", "barrier", "magma_block", *ICE)
                 or (emission[state] >= 14 and short != "jack_o_lantern")):
             below.add(state)
     return frozenset(inside), frozenset(below)
@@ -126,22 +127,35 @@ def _can_stand_on(state: int) -> bool:
 @cache
 def _grounds(mob_type: str) -> frozenset[int]:
     from .chunk_io import STATE_ID_TO_BLOCK
-    names = {"minecraft:" + name for name in ("grass_block", *OWN_GROUND.get(mob_type, ()))}
-    return frozenset({GRASS_BLOCK} | {state for state, (name, _) in STATE_ID_TO_BLOCK.items() if name in names})
+    own = ("mycelium",) if mob_type == "mooshroom" else ("grass_block", *OWN_GROUND.get(mob_type, ()))
+    names = {"minecraft:" + name for name in own}
+    return frozenset(({GRASS_BLOCK} if "grass_block" in own else set()) | {state for state, (name, _) in STATE_ID_TO_BLOCK.items() if name in names})
 
 
-def can_spawn(category: str, mob_type: str, feet: int | None, head: int | None, ground: int | None) -> bool:
+@cache
+def _ice() -> frozenset[int]:
+    """Block tag polar_bears_spawnable_on_alternate"""
+    from .chunk_io import STATE_ID_TO_BLOCK
+    return frozenset(state for state, (name, _) in STATE_ID_TO_BLOCK.items() if name == "minecraft:ice")
+
+
+def can_spawn(category: str, mob_type: str, feet: int | None, head: int | None, ground: int | None,
+              biome: str | None = None) -> bool:
     """Whether the blocks at a position allow a mob of this kind (the light is a separate check)."""
     if mob_type not in (HOSTILE if category == "hostile" else PASSIVE):
         return False
-    if ground is None or not _empty(feet) or not _empty(head) or not _can_stand_on(ground):
+    if ground is None or not _empty(feet) or not _empty(head):
+        return False
+    if mob_type == "polar_bear" and (biome or "").endswith("frozen_ocean"):
+        return ground in _ice()
+    if not _can_stand_on(ground):
         return False
     return category == "hostile" or ground in _grounds(mob_type)
 
 
 def _fits(server, x: int, y: int, z: int, mob_type: str) -> bool:
     """Level.noCollision for the big mobs; the others fit when the block and the one above are free."""
-    side, height = {"spider": (1, 1), "slime": (1, 3), "enderman": (0, 3), "horse": (1, 2),
+    side, height = {"spider": (1, 1), "slime": (1, 3), "enderman": (0, 3), "polar_bear": (1, 2), "horse": (1, 2),
                     "donkey": (1, 2)}.get(mob_type, (0, 0))
     around = range(-side, side + 1)
     return all(_passable(server.get_block_at(x + dx, y + dy, z + dz))
@@ -303,7 +317,8 @@ class _Cycle:
                     size = picked[1]
                 kind = picked[0]
                 get = server.get_block_at
-                if not (can_spawn(category, kind, get(x, y, z), get(x, y + 1, z), get(x, y - 1, z))
+                if not (can_spawn(category, kind, get(x, y, z), get(x, y + 1, z), get(x, y - 1, z),
+                                  biome_at(server, x, y, z) if kind == "polar_bear" else None)
                         and _fits(server, x, y, z, kind) and self.light_ok(category, kind, x, y, z)):
                     continue
                 if caps.full(category):

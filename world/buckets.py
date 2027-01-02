@@ -135,11 +135,11 @@ async def _bucket_sound(server, conn, pos, sound: str) -> None:
         await server.play_sound(pos, "minecraft:" + sound, 1.0, 1.0, 4, exclude=conn)
 
 
-async def _exchange(conn, server, hand: int, result) -> None:
-    """ItemUtils.createFilledResult for the hand that holds the bucket."""
+async def _exchange(conn, server, hand: int, result, once: bool = True) -> None:
+    """ItemUtils.createFilledResult for the hand that holds the bucket. ``once``: not again in creative."""
     inv, slot = conn.inventory_obj, held_slot(conn, hand)
     if conn.gamemode == "creative":
-        if any(s is not None and not s.is_empty and s.item_id == result.item_id for s in inv.slots[:36]):
+        if once and any(s is not None and not s.is_empty and s.item_id == result.item_id for s in inv.slots[:36]):
             return
         inv.add_item(result)
     else:

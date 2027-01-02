@@ -2,7 +2,8 @@
 
 AgeableMob, Animal, BreedGoal, TemptGoal, FollowParentGoal, EatBlockGoal and Chicken.aiStep. ``tick`` runs for every
 living animal, ``goals`` decides the movement when one of these goals is active; otherwise the usual AI (native or
-Python) runs. Rabbits, wolves and horses have more goals: world/rabbit.py, world/wolf.py, world/horse.py.
+Python) runs. Rabbits, wolves and horses have more goals: world/rabbit.py, world/wolf.py, world/horse.py,
+world/polar_bear.py.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import uuid
 from dataclasses import dataclass
 from functools import lru_cache
 
-from . import horse, rabbit, wolf
+from . import horse, mooshroom, rabbit, wolf
 
 BABY_AGE = -24000               # AgeableMob.BABY_START_AGE
 BREED_COOLDOWN = 6000
@@ -25,7 +26,7 @@ _rng = random.Random()
 
 @dataclass(frozen=True)
 class Species:
-    food: str                   # item tag
+    food: str                   # item tag; "": nothing
     tempt_speed: float          # factors on the walking speed
     follow_speed: float
     also_tempts: frozenset = frozenset()
@@ -36,11 +37,13 @@ class Species:
 SPECIES = {
     "pig": Species("pig_food", 1.2, 1.1, frozenset({"minecraft:carrot_on_a_stick"})),
     "cow": Species("cow_food", 1.25, 1.25),
+    "mooshroom": Species("cow_food", 1.25, 1.25),
     "sheep": Species("sheep_food", 1.1, 1.1),
     "chicken": Species("chicken_food", 1.0, 1.1),
     # their babies do not follow the parents, and wolves only beg
     "rabbit": Species("rabbit_food", rabbit.factor(1.0), 0.0, breed_speed=rabbit.factor(0.8)),
     "wolf": Species("wolf_food", 0.0, 0.0),
+    "polar_bear": Species("", 0.0, 1.25 * 1.25),
 } | dict.fromkeys(horse.KINDS, Species("horse_food", horse.factor(1.25), 1.0, tempted_by="horse_tempt_items"))
 
 
@@ -52,7 +55,7 @@ def item_tag(tag: str) -> frozenset[str]:
 
 
 def is_food(mob, item_id: str) -> bool:
-    return mob.animal is not None and item_id in item_tag(mob.animal.food)
+    return mob.animal is not None and bool(mob.animal.food) and item_id in item_tag(mob.animal.food)
 
 
 # ---------------------------------------------------------------- age and love
@@ -91,10 +94,10 @@ def fall_in_love(mob, player, server) -> None:
 
 
 def finalize_spawn(mob, rng, group: dict, server=None) -> None:
-    """AgeableMob.finalizeSpawn: from the second animal of a group on, 1 in 20 is a baby (every rabbit, no wolf, 1 in 5
-    donkeys). Sheep.finalizeSpawn: the colour of a sheep that did not come from breeding or from saved data. See spawning.finalize_spawn."""
+    """AgeableMob.finalizeSpawn: from the second animal of a group on, 1 in 20 is a baby (every rabbit and polar bear,
+    no wolf, 1 in 5 donkeys). Sheep.finalizeSpawn: the colour of a sheep that did not come from breeding or from saved data. See spawning.finalize_spawn."""
     if mob.animal is not None:
-        chance = {"rabbit": 1.0, "wolf": -1.0, "donkey": 0.2, "mule": 0.2}.get(mob.mob_type, 0.05)
+        chance = {"rabbit": 1.0, "polar_bear": 1.0, "wolf": -1.0, "donkey": 0.2, "mule": 0.2}.get(mob.mob_type, 0.05)
         if group.get("animals", 0) > 0 and rng.random() <= chance:
             set_age(mob, BABY_AGE)
         group["animals"] = group.get("animals", 0) + 1
@@ -167,8 +170,8 @@ def goals(mob, server) -> bool:
     return bool(active)
 
 
-PANIC_SPEED = {"pig": 1.25, "cow": 2.0, "sheep": 1.25, "chicken": 1.4, "rabbit": rabbit.factor(2.2), "wolf": 1.5,
-               **dict.fromkeys(horse.KINDS, horse.factor(1.2))}
+PANIC_SPEED = {"pig": 1.25, "cow": 2.0, "mooshroom": 2.0, "polar_bear": 4.0, "sheep": 1.25,
+               "chicken": 1.4, "rabbit": rabbit.factor(2.2), "wolf": 1.5, **dict.fromkeys(horse.KINDS, horse.factor(1.2))}
 
 
 def _panic(mob, server) -> bool:
@@ -267,6 +270,8 @@ def offspring(mob, partner, server):
         horse.inherit(child, mob, partner)
     elif mob.mob_type == "sheep":
         child.color = _mixed(mob.color, partner.color)
+    elif mob.mob_type == "mooshroom":
+        child.coat = mooshroom.child_coat(mob, partner)
     elif mob.mob_type == "rabbit":
         child.coat = rabbit.child_coat(mob, partner, server)
     elif mob.mob_type == "wolf":                    # Wolf.getBreedOffspring

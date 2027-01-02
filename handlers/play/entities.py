@@ -182,6 +182,9 @@ def _own_value(kind: str, value) -> bytes:
         return write_varint(1) + write_varint(value)
     if kind == "dye":
         return write_varint(1) + write_varint(_DYES.index(value))
+    if kind == "string":
+        from protocol.data_types import write_string
+        return write_varint(4) + write_string(value)
     if kind == "bool":
         return write_varint(8) + write_boolean(value)
     if kind == "uuid":                              # optional

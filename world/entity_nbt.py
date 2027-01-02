@@ -13,7 +13,7 @@ import uuid
 
 from protocol.nbt import NbtByte, NbtDouble, NbtFloat, NbtIntArray, NbtShort
 
-from . import horse, mob_equipment
+from . import horse, mob_equipment, mooshroom
 from .monsters import ZOMBIES, set_baby
 from .rabbit import COATS
 from .slime import set_size
@@ -36,6 +36,7 @@ _KEPT = {
     "sheep": {},
     "rabbit": {},
     "wolf": {},
+    "mooshroom": {}, "polar_bear": {},
     "horse": {}, "donkey": {}, "mule": {},
     "chicken": {"IsChickenJockey": NbtByte(0)},
     "zombie": {"CanBreakDoors": NbtByte(0), "InWaterTime": -1, "DrownedConversionTime": -1},
@@ -186,9 +187,13 @@ def save_mob(mob, tag: dict) -> dict:
         if mob.owner is not None:
             tag["Owner"] = uuid_to_nbt(mob.owner)
         tag.update(Sitting=_flag(mob.sitting), CollarColor=NbtByte(_DYES.index(mob.collar)),
-                   variant="minecraft:" + mob.coat, AngerTime=mob.anger_ticks)
+                   variant="minecraft:" + mob.coat)
+    if mob.mob_type in ("wolf", "polar_bear"):      # NeutralMob
+        tag["AngerTime"] = mob.anger_ticks
         if mob.angry_at is not None:
             tag["AngryAt"] = uuid_to_nbt(mob.angry_at)
+    if mob.mob_type == "mooshroom":
+        mooshroom.save(mob, tag)
     if mob.saddlebags is not None:
         horse.save(mob, tag)
     if mob.mob_type == "sheep":
@@ -275,7 +280,10 @@ def load_mob(mob, tag: dict) -> None:
         if is_number(tag.get("CollarColor")):
             color = int(number(tag["CollarColor"]))
             mob.collar = _DYES[color] if 0 <= color < 16 else "white"
+    if mob.mob_type in ("wolf", "polar_bear"):
         mob.anger_ticks, mob.angry_at = _as_type(tag.get("AngerTime"), 0), uuid_from_nbt(tag.get("AngryAt"))
+    if mob.mob_type == "mooshroom":
+        mooshroom.load(mob, tag)
     if mob.saddlebags is not None:
         horse.load(mob, tag)
     if mob.mob_type == "sheep":
