@@ -49,7 +49,21 @@ async def _use(conn, server, mob, hand: int, stack) -> bool:
         return await _spawn_child(conn, server, mob, hand, stack)
     if mob.animal is None:
         return False
-    if mob.mob_type == "cow" and stack.item_id == "minecraft:bucket" and mob.age >= 0:
+    if mob.mob_type == "mooshroom" and mob.age >= 0:
+        if stack.item_id == "minecraft:bowl":
+            return await _fill_bowl(conn, server, mob, hand)
+        if stack.item_id == "minecraft:shears":
+            return await _shear_mooshroom(conn, server, mob, hand, stack)
+    if mob.mob_type == "mooshroom" and mob.coat == "brown":
+        from world.mooshroom import stew_of
+        effect = stew_of(stack.item_id)
+        if effect is not None:                      # one flower at a time: the client shows smoke for the next
+            if mob.stew is None:
+                mob.stew = effect
+                await _consume(conn, server, hand)
+                await animals.play_sound(server, mob, "entity.mooshroom.eat", 2.0, 1.0)
+            return True
+    if mob.mob_type in ("cow", "mooshroom") and stack.item_id == "minecraft:bucket" and mob.age >= 0:
         return await _milk(conn, server, mob, hand)
     if mob.mob_type == "sheep" and stack.item_id == "minecraft:shears":
         return await _shear(conn, server, mob, hand, stack)
@@ -159,9 +173,6 @@ async def _shear(conn, server, mob, hand: int, stack) -> bool:
     if mob.sheared or mob.age < 0:
         return False
     from handlers.play.entities import broadcast_entity_spawn
-    from handlers.play.item_use import _sync_inventory
-    from world.buckets import held_slot
-    from world.item_properties import damage_held_item, damage_item
     from world.vibrations import post
     await animals.play_sound(server, mob, "entity.sheep.shear", 1.0, 1.0, SOUND_PLAYERS)
     mob.sheared = True
@@ -173,6 +184,14 @@ async def _shear(conn, server, mob, hand: int, stack) -> bool:
         item.vz = (_rng.random() - _rng.random()) * 0.1
         await broadcast_entity_spawn(server, item)
     post(server, "shear", (mob.x, mob.y, mob.z), conn)
+    await _wear_shears(conn, server, hand, stack)
+    return True
+
+
+async def _wear_shears(conn, server, hand: int, stack) -> None:
+    from handlers.play.item_use import _sync_inventory
+    from world.buckets import held_slot
+    from world.item_properties import damage_held_item, damage_item
     if conn.gamemode != "creative":
         if hand == 0:
             await damage_held_item(conn, server)
@@ -180,7 +199,43 @@ async def _shear(conn, server, mob, hand: int, stack) -> bool:
             if damage_item(stack, 1):
                 conn.inventory_obj.set_slot(held_slot(conn, hand), None)
             await _sync_inventory(conn, server)
+
+
+async def _fill_bowl(conn, server, mob, hand: int) -> bool:
+    from world.buckets import _exchange
+    from world.mooshroom import milk
+    sound = "milk" if mob.stew is None else "suspicious_milk"
+    await _exchange(conn, server, hand, milk(mob), once=False)
+    await animals.play_sound(server, mob, f"entity.mooshroom.{sound}", 1.0, 1.0)
     return True
+
+
+async def _shear_mooshroom(conn, server, mob, hand: int, stack) -> bool:
+    from handlers.play.entities import broadcast_entity_spawn
+    from world.mooshroom import shear
+    from world.vibrations import post
+    await animals.play_sound(server, mob, "entity.mooshroom.shear", 1.0, 1.0, SOUND_PLAYERS)
+    await _send_explosion(server, mob.x, mob.y + float(mob.profile["height"]) / 2, mob.z)
+    for entity in shear(mob, server):
+        await broadcast_entity_spawn(server, entity)
+    post(server, "shear", (mob.x, mob.y, mob.z), conn)
+    await _wear_shears(conn, server, hand, stack)
+    return True
+
+
+async def _send_explosion(server, x: float, y: float, z: float) -> None:
+    """ServerLevel.sendParticles with one explosion particle"""
+    from protocol.data_types import write_boolean, write_double, write_float, write_int, write_varint
+    from protocol.packet_map import get_clientbound_packet
+    from world.explosion import EXPLOSION_PARTICLE
+    from world.vibrations import PARTICLE_RANGE
+    payload = (write_boolean(False) + b"".join(write_double(v) for v in (x, y, z)) + write_float(0.0) * 4
+               + write_int(1) + write_varint(EXPLOSION_PARTICLE))
+    for player in server.get_online_players():
+        near = (player.x - x) ** 2 + (player.y - y) ** 2 + (player.z - z) ** 2 < PARTICLE_RANGE ** 2
+        pid = get_clientbound_packet(player.protocol_version, "particle") if player.protocol_version == 767 else None
+        if near and pid is not None:
+            await player.send_packet(pid, payload)
 
 
 async def _dye(conn, server, mob, hand: int, stack) -> bool:

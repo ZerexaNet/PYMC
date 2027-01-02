@@ -127,6 +127,10 @@ def was_hurt(mob, server, attacker) -> None:
         from .wolf import hurt
         hurt(mob, server, attacker)
         return
+    if getattr(mob, "mob_type", None) == "polar_bear":
+        from .polar_bear import hurt
+        hurt(mob, server, attacker)
+        return
     if not hasattr(attacker, "inventory_obj"):
         attacker = None
     if getattr(mob, "animal", None) is not None:

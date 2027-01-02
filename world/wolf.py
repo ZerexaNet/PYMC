@@ -102,8 +102,8 @@ def _call_dogs(server, player, enemy, why: int) -> None:
         return
     for mob in mobs_by_type(server).get("wolf", ()):
         if (mob.tame and not mob.sitting and is_owner(mob, player) and why < mob.prey_why
-                and _may_attack(mob, enemy, server) and _wants(mob, enemy, server)):
-            _attack(mob, enemy, why)
+                and may_attack(mob, enemy, server) and _wants(mob, enemy, server)):
+            attack(mob, enemy, why)
 
 
 def _wants(mob, enemy, server) -> bool:
@@ -115,7 +115,7 @@ def _wants(mob, enemy, server) -> bool:
 
 # ---------------------------------------------------------------- whom it fights
 
-def _may_attack(mob, enemy, server) -> bool:
+def may_attack(mob, enemy, server) -> bool:
     """Still there, and within reach of TargetGoal"""
     if is_player(enemy):
         from .enderman import _attackable
@@ -126,7 +126,7 @@ def _may_attack(mob, enemy, server) -> bool:
     return enemy is not mob and mob.distance_squared_to(enemy.x, enemy.y, enemy.z) <= float(mob.profile["follow_range"]) ** 2
 
 
-def _attack(mob, enemy, why: int) -> None:
+def attack(mob, enemy, why: int) -> None:
     mob.prey, mob.prey_why, mob.see_time = enemy, why, 0
     mob.nav.stop()
 
@@ -143,22 +143,37 @@ def _calm(mob) -> None:
 
 
 def hurt(mob, server, attacker) -> None:
-    """Wolf.hurt and HurtByTargetGoal with alertOthers"""
-    from .fleeing import mobs_by_type
+    """Wolf.hurt"""
     mob.sitting = False
     if attacker is None:
         mob.panic_ticks = 40                        # only fire and the like: it does not run from a fight
         return
-    if not _may_attack(mob, attacker, server):
+    fight_back(mob, server, attacker, lambda other: other.owner == mob.owner)
+
+
+def fight_back(mob, server, attacker, helps) -> None:
+    """HurtByTargetGoal with alertOthers: babies only call the ones that help"""
+    from .fleeing import mobs_by_type
+    if not may_attack(mob, attacker, server):
         return
-    if HURT < mob.prey_why:
-        _attack(mob, attacker, HURT)
+    if HURT < mob.prey_why and (mob.age >= 0 or mob.mob_type == "wolf"):
+        attack(mob, attacker, HURT)
     reach = float(mob.profile["follow_range"])
-    for other in mobs_by_type(server).get("wolf", ()):
-        if (other is not mob and other.prey is None and other.owner == mob.owner and abs(other.x - mob.x) <= reach
+    for other in mobs_by_type(server).get(mob.mob_type, ()):
+        if (other is not mob and other.prey is None and helps(other) and abs(other.x - mob.x) <= reach
                 and abs(other.z - mob.z) <= reach and abs(other.y - mob.y) <= 10.0
-                and _may_attack(other, attacker, server)):
-            _attack(other, attacker, HURT)
+                and may_attack(other, attacker, server)):
+            attack(other, attacker, HURT)
+
+
+def find_angry_at(mob, server) -> None:
+    """NearestAttackableTargetGoal with NeutralMob.isAngryAt"""
+    if mob.prey_why <= ANGRY or mob.anger_ticks <= 0 or mob.angry_at is None or _rng.randrange(5):
+        return
+    for player in server.get_online_players():
+        if _uuid(player) == mob.angry_at and may_attack(mob, player, server) and sees(mob, player, server):
+            attack(mob, player, ANGRY)
+            return
 
 
 def _choose(mob, server) -> None:
@@ -167,21 +182,17 @@ def _choose(mob, server) -> None:
     if (mob.age_ticks + mob.entity_id) % 2:
         return
     reach = float(mob.profile["follow_range"])
-    if mob.prey_why > ANGRY and mob.anger_ticks > 0 and mob.angry_at is not None and not _rng.randrange(5):
-        for player in server.get_online_players():
-            if _uuid(player) == mob.angry_at and _may_attack(mob, player, server) and sees(mob, player, server):
-                _attack(mob, player, ANGRY)
-                return
+    find_angry_at(mob, server)
     for why, kinds in ((HUNGRY, () if mob.tame else PREY), (BONES, SKELETONS)):
         if mob.prey is not None or not kinds or _rng.randrange(5):
             continue
         mobs = mobs_by_type(server)
         found = nearest_seen(mob, [m for kind in kinds for m in mobs.get(kind, ())], reach, server)
         if found is not None:
-            _attack(mob, found, why)
+            attack(mob, found, why)
 
 
-def _update_anger(mob, server) -> None:
+def update_anger(mob, server) -> None:
     """NeutralMob.updatePersistentAnger; it forgives the dead"""
     enemy = mob.prey
     if enemy is not None and (enemy.health <= 0 or getattr(enemy, "_dead", False)):
@@ -195,18 +206,33 @@ def _update_anger(mob, server) -> None:
             _calm(mob)
 
 
-def _fight(mob, server) -> bool:
-    """MeleeAttackGoal and LeapAtTargetGoal"""
-    from .arrows import _overlap, box_of
-    from .pathfinding import walk
+def keeps_enemy(mob, server, patience: dict | None = None, reach: dict | None = None) -> bool:
+    """TargetGoal.canContinueToUse: otherwise it forgets the enemy. ``patience`` (ticks out of sight) and ``reach``
+    (blocks) are for the reasons that differ."""
     enemy = mob.prey
-    if enemy is None:
-        return False
     if (mob.age_ticks + mob.entity_id) % 4 == 0:
         mob.see_time = 0 if sees(mob, enemy, server) else mob.see_time - 4
-    patience = {HURT: FORGET_ATTACKER_TICKS, ANGRY: FORGET_TICKS}.get(mob.prey_why, math.inf)
-    if not _may_attack(mob, enemy, server) or -mob.see_time > patience:
-        _forget(mob)
+    unseen = ({HURT: FORGET_ATTACKER_TICKS, ANGRY: FORGET_TICKS} | (patience or {})).get(mob.prey_why, math.inf)
+    if (may_attack(mob, enemy, server) and -mob.see_time <= unseen
+            and mob.distance_squared_to(enemy.x, enemy.y, enemy.z) <= (reach or {}).get(mob.prey_why, math.inf) ** 2):
+        return True
+    _forget(mob)
+    return False
+
+
+def can_reach(mob, enemy, server) -> bool:
+    """Mob.isWithinMeleeAttackRange, and it sees it"""
+    from .arrows import _overlap, box_of
+    x0, y0, z0, x1, y1, z1 = box_of(mob)
+    return (_overlap((x0 - 0.83, y0, z0 - 0.83, x1 + 0.83, y1, z1 + 0.83), box_of(enemy))
+            and sees(mob, enemy, server))
+
+
+def _fight(mob, server) -> bool:
+    """MeleeAttackGoal and LeapAtTargetGoal"""
+    from .pathfinding import walk
+    enemy = mob.prey
+    if enemy is None or not keeps_enemy(mob, server):
         return False
     dx, dz = enemy.x - mob.x, enemy.z - mob.z
     distance = mob.distance_squared_to(enemy.x, enemy.y, enemy.z)
@@ -218,9 +244,7 @@ def _fight(mob, server) -> bool:
         mob.on_ground = False
     elif not walk(mob, server, enemy.x, enemy.y, enemy.z, float(mob.profile["speed"])):
         mob._look_at(enemy.x, enemy.y, enemy.z)
-    x0, y0, z0, x1, y1, z1 = box_of(mob)
-    if (mob.attack_cooldown <= 0 and _overlap((x0 - 0.83, y0, z0 - 0.83, x1 + 0.83, y1, z1 + 0.83), box_of(enemy))
-            and sees(mob, enemy, server)):
+    if mob.attack_cooldown <= 0 and can_reach(mob, enemy, server):
         from .animals import _queue
         mob.attack_cooldown = 20
         _queue(server, ("bite", mob, enemy))
@@ -257,7 +281,7 @@ async def bite(mob, enemy, server) -> None:
 
 def goals(mob, server) -> bool:
     from . import animals
-    _update_anger(mob, server)
+    update_anger(mob, server)
     _shake(mob, server)
     mob.sits = bool(mob.tame and mob.sitting and not mob.in_water and (mob.on_ground or mob.sits))
     if mob.sits:
