@@ -333,7 +333,8 @@ class MobEntity(Entity):
         # horses; the counters are ticks, 0: no
         self.saddlebags = horse.Saddlebags(mob_type) if mob_type in horse.KINDS else None
         self.passenger = None                       # a player: world/riding.py
-        self.throws_off, self.fallen = False, 0.0
+        self.throws_off, self.fallen, self.last_fall = False, 0.0, 0.0
+        self.ridden = -1, 0.0                       # tick, how far its rider moved it in that tick
         self.temper, self.bred, self.worn, self.crazy_to = 0, False, (None, None), None
         self.grazing = self.rearing = self.mouth_open = 0
         self.next_rear = -400

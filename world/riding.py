@@ -16,7 +16,7 @@ logger = logging.getLogger("PyMC.Riding")
 # the passenger attachment of the vehicle minus the 0.6 of the player
 SEAT = {"horse": 1.44375 - 0.6, "donkey": 1.1125 - 0.6, "mule": 1.2125 - 0.6}
 PLAYER_WIDTH, PLAYER_HEIGHT = 0.6, 1.8
-MAX_MOVE_SQUARED = 100.0                            # "moved too quickly"
+MAX_MOVE = 10.0                                     # in one tick, all packets together: "moved too quickly"
 SAFE_FALL, FALL_FACTOR = "generic.safe_fall_distance", "generic.fall_damage_multiplier"
 
 
@@ -28,7 +28,7 @@ async def get_on(mob, player, server) -> bool:
             or mob.health <= 0):
         return False
     mob.grazing = mob.rearing = 0
-    mob.passenger, mob.throws_off, mob.fallen = player, False, 0.0
+    mob.passenger, mob.throws_off, mob.fallen, mob.last_fall = player, False, 0.0, 0.0
     mob.nav.stop()
     player.vehicle, player.vehicle_input = mob, (0.0, 0.0)
     _seat(mob, player)
@@ -134,13 +134,18 @@ async def handle_move_vehicle(player, payload: bytes, server) -> None:
     if not all(math.isfinite(value) for value in (x, y, z, yaw, pitch)):
         return
     way = x - mob.x, y - mob.y, z - mob.z
-    if sum(d * d for d in way) > MAX_MOVE_SQUARED:
-        logger.warning("%s's %s moved too quickly", player.username, mob.mob_type)
+    stamp = server.entity_manager.tick_stamp
+    before = mob.ridden[1] if mob.ridden[0] == stamp else 0.0
+    mob.ridden = stamp, before + math.hypot(*way)   # refused moves count as well: each one costs a search for blocks
+    if mob.ridden[1] > MAX_MOVE:
+        if before <= MAX_MOVE:
+            logger.warning("%s's %s moved too quickly", player.username, mob.mob_type)
         await _send_back(player, mob)
         return
     free = is_free(server, mob, mob.x, mob.y, mob.z, 0.0625)
     dx, new_y, dz, landed = collide(server, mob, way[0], way[1] - 1.0e-6, way[2])
-    wrong = (way[0] - dx) ** 2 + (way[2] - dz) ** 2 > 0.0625
+    off = y - new_y if abs(y - new_y) >= 0.5 else 0.0                       # a jump, a step or a slab may differ a little
+    wrong = (way[0] - dx) ** 2 + off ** 2 + (way[2] - dz) ** 2 > 0.0625
     if free and (wrong or not is_free(server, mob, x, y, z, 0.0625)):
         await _send_back(player, mob)
         return
@@ -160,14 +165,17 @@ async def _send_back(player, mob) -> None:
 
 
 async def _fall(mob, dy: float, player, server) -> None:
-    """Entity.checkFallDamage and AbstractHorse.causeFallDamage: the rider gets hurt as much as the horse"""
+    """Entity.checkFallDamage and AbstractHorse.causeFallDamage: the rider gets hurt as much as the horse. The
+    last tick of a fall does not count, unless it is longer than a fall can be after the tick before."""
     from .mob_physics import in_water
     if in_water(mob, server):
-        mob.fallen = 0.0
+        mob.fallen = mob.last_fall = 0.0
     elif not mob.on_ground:
-        mob.fallen += max(0.0, -dy)
+        mob.last_fall = max(0.0, -dy)
+        mob.fallen += mob.last_fall
         return
-    fallen, mob.fallen = mob.fallen, 0.0
+    fallen = mob.fallen + max(0.0, -dy - mob.last_fall - 1.0)
+    mob.fallen = mob.last_fall = 0.0
     if fallen > 1.0:
         horse._sound(mob, server, "entity.horse.land", 0.4)
     damage = math.ceil((fallen - mob.attributes.value(SAFE_FALL)) * mob.attributes.value(FALL_FACTOR))
@@ -193,7 +201,7 @@ def start_jump(player, power: int, server) -> None:
 
 async def open_menu(player, server, mob) -> bool:
     """openCustomInventoryScreen"""
-    if getattr(mob, "saddlebags", None) is None or not mob.tame or mob.passenger not in (None, player):
+    if getattr(mob, "saddlebags", None) is None or not mob.tame or mob.health <= 0 or mob.passenger not in (None, player):
         return False
     from handlers.play import _handle_close_container
     from protocol.data_types import write_int, write_ubyte, write_varint

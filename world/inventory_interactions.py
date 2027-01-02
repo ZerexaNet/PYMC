@@ -40,6 +40,9 @@ def _open_container(conn, window_id: int):
 
     if kind == 'entity':
         container = getattr(conn, '_open_entity_container', None)
+        horse = getattr(conn, '_open_horse', None)
+        if horse is not None and horse.saddlebags is container and (not horse.alive or horse.health <= 0):
+            return None                             # world/riding.py closes it in the next tick
         return None if container is None else ('block', container)
 
     if kind == 'lectern':
