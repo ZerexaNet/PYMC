@@ -144,11 +144,18 @@ def build_mob_data(mob) -> bytes:
     told) and 12 (arrows in it), Mob 15 (left-handed, aggressive: raised arms), AgeableMob and Zombie 16 (baby), Slime 16, EnderMan 17-18, Sheep 17."""
     from protocol.data_types import write_float
     from protocol.text import component_to_nbt
+    from world.cat import CROUCHES, SPRINTS
     from world.entity_nbt import _DYES, name_component
     from world.monsters import ZOMBIES
+    gait = mob.cat.gait if mob.cat is not None else 0
     name = name_component(mob)
     out = bytearray(write_varint(mob.entity_id))
-    out += write_ubyte(0) + write_varint(0) + write_ubyte((0x40 if mob.glowing else 0) | (1 if mob.fire_ticks > 0 else 0))
+    out += write_ubyte(0) + write_varint(0) + write_ubyte(
+        (0x40 if mob.glowing else 0) | (1 if mob.fire_ticks > 0 else 0) | (8 if gait == SPRINTS else 0))
+    if gait == CROUCHES:
+        out += write_ubyte(6) + write_varint(21) + write_varint(5)
+    elif mob.cat is not None:
+        out += write_ubyte(6) + write_varint(21) + write_varint(0)
     out += write_ubyte(2) + write_varint(6) + write_boolean(name is not None)
     if name is not None:
         out += component_to_nbt(name)
@@ -191,6 +198,8 @@ def _own_value(kind: str, value) -> bytes:
         return write_varint(8) + write_boolean(value)
     if kind == "uuid":                              # optional
         return write_varint(13) + write_boolean(value is not None) + (b"" if value is None else write_uuid(value))
+    if kind == "cat_variant":                       # a built-in registry: the plain id
+        return write_varint(22) + write_varint(value)
     assert kind == "wolf_variant"                   # a registry holder: 0 would be an inline definition
     return write_varint(23) + write_varint(registry_index("minecraft:wolf_variant")["minecraft:" + value] + 1)
 
@@ -219,7 +228,7 @@ async def sync_mob_state(server):
     for mob in server.entity_manager.of_kind("mob"):
         state = (mob.health, mob.custom_name, mob.custom_name_visible, mob.silent, mob.no_gravity, mob.glowing,
                  mob.sheared, mob.color, mob.baby, mob.fire_ticks > 0, mob.size, mob.creepy, mob.stared, mob.attributes_version,
-                 mob.draw_ticks is not None, mob.arrow_count, _mob_flags(mob),
+                 mob.draw_ticks is not None, mob.arrow_count, _mob_flags(mob), mob.cat is not None and mob.cat.gait,
                  # the clients only need to know whether a wolf is angry
                  tuple(value > 0 if index == 21 else value for index, _, value in mob.own_data()))
         if state == getattr(mob, "_sent_state", None):

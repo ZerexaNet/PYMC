@@ -18,6 +18,7 @@ from .monsters import ZOMBIES, set_baby
 from .rabbit import COATS
 from .slime import set_size
 from .snbt import copy, is_number, number
+from .cat import COATS as CAT_COATS
 from .wolf import COATS as WOLF_COATS
 
 _DYES = ("white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple",
@@ -38,6 +39,7 @@ _KEPT = {
     "wolf": {},
     "mooshroom": {}, "polar_bear": {}, "goat": {}, "fox": {"CanPickUpLoot": NbtByte(1)},
     "horse": {}, "donkey": {}, "mule": {}, "llama": {}, "trader_llama": {},
+    "cat": {}, "ocelot": {},
     "chicken": {"IsChickenJockey": NbtByte(0)},
     "zombie": {"CanBreakDoors": NbtByte(0), "InWaterTime": -1, "DrownedConversionTime": -1},
     "skeleton": {"StrayConversionTime": -1},
@@ -183,7 +185,9 @@ def save_mob(mob, tag: dict) -> dict:
         tag["EggLayTime"] = mob.egg_time
     if mob.mob_type == "rabbit":
         tag.update(RabbitType=COATS[mob.coat], MoreCarrotTicks=mob.more_carrots)
-    if mob.mob_type == "wolf":
+    if mob.mob_type == "ocelot":
+        tag["Trusting"] = _flag(mob.cat.trusting)
+    if mob.mob_type in ("wolf", "cat"):
         if mob.owner is not None:
             tag["Owner"] = uuid_to_nbt(mob.owner)
         tag.update(Sitting=_flag(mob.sitting), CollarColor=NbtByte(_DYES.index(mob.collar)),
@@ -274,13 +278,15 @@ def load_mob(mob, tag: dict) -> None:
         number_of = int(number(tag.get("RabbitType")))
         mob.coat = next((coat for coat, n in COATS.items() if n == number_of), "brown")
         mob.more_carrots = _as_type(tag.get("MoreCarrotTicks"), 0)
-    if mob.mob_type == "wolf":
+    if mob.mob_type == "ocelot":
+        mob.cat.trusting = bool(number(tag.get("Trusting")))
+    if mob.mob_type in ("wolf", "cat"):
         owner = uuid_from_nbt(tag.get("Owner"))
         if owner is not None:
             mob.owner, mob.tame = owner, True
         mob.sitting = mob.sits = bool(number(tag.get("Sitting")))
         coat = str(tag.get("variant", "")).removeprefix("minecraft:")
-        mob.coat = coat if coat in WOLF_COATS else mob.coat
+        mob.coat = coat if coat in (WOLF_COATS if mob.mob_type == "wolf" else CAT_COATS) else mob.coat
         if is_number(tag.get("CollarColor")):
             color = int(number(tag["CollarColor"]))
             mob.collar = _DYES[color] if 0 <= color < 16 else "white"

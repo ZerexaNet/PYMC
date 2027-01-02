@@ -7,7 +7,8 @@ from .enderman import PLAYER_EYES, _attackable
 FORGET_TICKS = 60
 FORGET_ATTACKER_TICKS = 300
 EYES = {"creeper": 1.445, "spider": 0.65, "wolf": 0.68, "rabbit": 0.425, "sheep": 1.235, "polar_bear": 1.19, "goat": 1.105,
-        "fox": 0.4, "llama": 1.7765, "trader_llama": 1.7765}
+        "fox": 0.4, "cat": 0.35, "ocelot": 0.595,
+        "llama": 1.7765, "trader_llama": 1.7765}
 
 
 def eyes_of(mob) -> float:
@@ -56,6 +57,14 @@ def goals(mob, server) -> bool:
     from .monsters import ZOMBIES
     from .pathfinding import walk
     target = find_target(mob, server)
+    if mob.mob_type == "creeper" and (target is None or mob.distance_squared_to(target.x, target.y, target.z) >= 9.0):
+        from .cat import nearest_cat
+        from .fleeing import avoid
+        speed = float(mob.profile["speed"])
+        if avoid(mob, server, nearest_cat, speed, speed * 1.2 ** 2):
+            mob.aggressive_ticks = max(0, mob.aggressive_ticks - 1)
+            mob.target_x = mob.target_y = mob.target_z = None
+            return True
     if target is None:
         mob.aggressive_ticks = max(0, mob.aggressive_ticks - 1)
         mob._tick_wander(server)

@@ -377,8 +377,8 @@ def damage_mob(server, entity, amount: float, source=None, damage_type: str | No
     # 经验球
     xp_range = profile.get("xp", (0, 0)) if getattr(entity, "age", 0) >= 0 else None
     xp = _rng.randint(xp_range[0], xp_range[1]) if xp_range else 0
-    if getattr(source, "mob_type", None) == "wolf" and not source.tame:
-        xp = 0                          # a dog counts as its owner, a wild wolf as nobody
+    if hasattr(source, "mob_type") and not (source.mob_type == "wolf" and source.tame):
+        xp = 0                          # a dog counts as its owner, other mobs as nobody
     if xp > 0 and equipped:
         from world.mob_equipment import experience
         xp += experience(entity)

@@ -27,7 +27,7 @@ import random
 from functools import cache
 from pathlib import Path
 
-from . import animals, monsters, slime
+from . import animals, cat, monsters, slime
 from .blocks import AIR, GRASS_BLOCK
 
 HOSTILE = ("zombie", "skeleton", "creeper", "spider", "husk", "stray", "bogged", "zombie_villager", "slime",
@@ -132,6 +132,8 @@ def _grounds(mob_type: str) -> frozenset[int]:
     from .chunk_io import STATE_ID_TO_BLOCK
     own = ("mycelium",) if mob_type == "mooshroom" else ("grass_block", *OWN_GROUND.get(mob_type, ()))
     names = {"minecraft:" + name for name in own}
+    if mob_type == "ocelot":
+        names |= {name for name, _ in STATE_ID_TO_BLOCK.values() if name.endswith("_leaves")}
     return frozenset(({GRASS_BLOCK} if "grass_block" in own else set()) | {state for state, (name, _) in STATE_ID_TO_BLOCK.items() if name in names})
 
 
@@ -145,6 +147,8 @@ def _ice() -> frozenset[int]:
 def can_spawn(category: str, mob_type: str, feet: int | None, head: int | None, ground: int | None,
               biome: str | None = None) -> bool:
     """Whether the blocks at a position allow a mob of this kind (the light is a separate check)."""
+    if mob_type == "ocelot":                        # among the monsters of the jungles; it fits under leaves
+        return category == "hostile" and _empty(feet) and ground in _grounds("ocelot")
     if mob_type not in (HOSTILE if category == "hostile" else PASSIVE):
         return False
     if ground is None or not _empty(feet) or not _empty(head):
@@ -270,6 +274,8 @@ class _Cycle:
         return spawn is None or sum((a + 0.5 - b) ** 2 for a, b in zip(spawn, (x, y + 0.5, z))) >= MIN_DISTANCE ** 2
 
     def light_ok(self, category: str, mob_type: str, x: int, y: int, z: int) -> bool:
+        if mob_type == "ocelot":                    # checkOcelotSpawnRules, and the sea level
+            return y >= 63 and self.rng.randrange(3) != 0
         light = _light_at(self.server, x, y, z, self.stamp)
         if light is None:
             return False
@@ -329,7 +335,7 @@ class _Cycle:
                 mob = server.entity_manager.create_mob(x + 0.5, y, z + 0.5, mob_type=kind)
                 mob.yaw = rng.random() * 360.0 - 180.0
                 finalize_spawn(mob, rng, group, server)
-                caps.add(category, x >> 4, z >> 4)
+                caps.add(mob.profile.get("category", category), x >> 4, z >> 4)
                 spawned += 1
                 if spawned >= MAX_CLUSTER.get(kind, 4):
                     return spawned
@@ -387,7 +393,8 @@ def run_despawning(server, tick_count: int) -> int:
             manager.remove_entity(mob.entity_id)
             removed += 1
             continue
-        if not players or category != "hostile" or getattr(mob, "persistent", False):
+        stray = getattr(mob, "cat", None) is not None and cat.may_vanish(mob)
+        if not players or not (category == "hostile" or stray) or getattr(mob, "persistent", False):
             continue
         nearest = min(math.hypot(p.x - mob.x, p.z - mob.z) for p in players)
         if nearest > DESPAWN_FAR or (nearest > DESPAWN_SOFT and rng.random() < DESPAWN_CHANCE):

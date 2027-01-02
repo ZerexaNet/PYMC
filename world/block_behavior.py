@@ -1099,6 +1099,9 @@ class ChestBehavior(BlockBehavior):
                      face: int, hand: int) -> bool:
         container_manager.get_or_create(x, y, z, "chest")
         container = container_view(x, y, z)
+        from world.cat import sits_on_chest
+        if any(sits_on_chest(server, *pos) for pos in getattr(container, "positions", ((x, y, z),))):
+            return True
         double = isinstance(container, CompoundContainer)
 
         from world.inventory import send_open_container, send_container_content

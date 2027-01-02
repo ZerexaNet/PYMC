@@ -59,8 +59,9 @@ def is_owner(mob, entity) -> bool:
 def tame(mob, player, server) -> None:
     """TamableAnimal.tame"""
     mob.tame, mob.owner = True, _uuid(player)
-    mob.attributes.set_base("generic.max_health", TAME_HEALTH)
-    mob.set_health(TAME_HEALTH)
+    if mob.mob_type == "wolf":
+        mob.attributes.set_base("generic.max_health", TAME_HEALTH)
+        mob.set_health(TAME_HEALTH)
     from .advancement_triggers import fire
     fire(player, "tame_animal", server, entity=mob)
 
@@ -83,7 +84,7 @@ def toggle_sitting(mob) -> None:
 
 
 def can_mate(mob, other) -> bool:
-    return mob.tame and other.tame and not other.sits
+    return mob.tame and other.tame and not (other.sits and mob.mob_type == "wolf")
 
 
 def owner_hurt(server, player, attacker) -> None:
@@ -354,8 +355,8 @@ def _shake(mob, server) -> None:
         _queue(server, ("sound", mob, "entity.wolf.shake", 0.4, (_rng.random() - _rng.random()) * 0.2 + 1.0))
 
 
-def _follow(mob, server) -> bool:
-    """FollowOwnerGoal: from 10 blocks away up to 2; from 12 on it appears beside the owner"""
+def _follow(mob, server, stop: float = 2.0) -> bool:
+    """FollowOwnerGoal: from 10 blocks away up to ``stop``; from 12 on it appears beside the owner"""
     from .pathfinding import walk
     owner = owner_of(mob, server) if mob.tame and not mob.sitting else None
     if owner is None or owner.gamemode == "spectator" or getattr(owner, "_dead", False):
@@ -367,7 +368,7 @@ def _follow(mob, server) -> bool:
             return False
         mob.follows = True
         mob.nav.stop()
-    elif distance <= 4.0:
+    elif distance <= stop * stop:
         mob.follows = False
         mob.nav.stop()
         return False
