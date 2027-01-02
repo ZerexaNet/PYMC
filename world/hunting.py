@@ -7,7 +7,7 @@ from .enderman import PLAYER_EYES, _attackable
 FORGET_TICKS = 60
 FORGET_ATTACKER_TICKS = 300
 EYES = {"creeper": 1.445, "spider": 0.65, "wolf": 0.68, "rabbit": 0.425, "sheep": 1.235, "polar_bear": 1.19, "goat": 1.105,
-        "fox": 0.4}
+        "fox": 0.4, "llama": 1.7765, "trader_llama": 1.7765}
 
 
 def eyes_of(mob) -> float:

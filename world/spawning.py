@@ -33,7 +33,7 @@ from .blocks import AIR, GRASS_BLOCK
 HOSTILE = ("zombie", "skeleton", "creeper", "spider", "husk", "stray", "bogged", "zombie_villager", "slime",
            "enderman")
 PASSIVE = ("pig", "cow", "sheep", "chicken", "rabbit", "wolf", "horse", "donkey", "mooshroom", "polar_bear", "goat",
-           "fox")
+           "fox", "llama")
 # block tags rabbits_spawnable_on, wolves_spawnable_on, goats_spawnable_on and foxes_spawnable_on, next to the grass block
 OWN_GROUND = {"rabbit": ("snow", "snow_block", "sand"), "wolf": ("snow", "snow_block", "coarse_dirt", "podzol"),
               "goat": ("stone", "snow", "snow_block", "packed_ice", "gravel"),
@@ -47,7 +47,7 @@ ATTEMPTS = {"hostile": 144, "passive": 6}       # tries per player and cycle, ea
 MIN_DISTANCE = 24.0         # no spawns closer than this to any player
 CHUNK_RADIUS = 8            # chunks around a player that count and spawn mobs
 FULL_AREA = 17 * 17         # the chunks a cap is for
-MAX_CLUSTER = {"wolf": 8, "horse": 6, "donkey": 6}      # Mob.getMaxSpawnClusterSize; the others: 4
+MAX_CLUSTER = {"wolf": 8, "horse": 6, "donkey": 6, "llama": 6}      # Mob.getMaxSpawnClusterSize; the others: 4
 HOSTILE_CAP = 70
 PASSIVE_CAP = 10
 DESPAWN_FAR = 128.0         # removed at once beyond this

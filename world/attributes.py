@@ -82,6 +82,7 @@ SUPPLIERS["donkey"] = SUPPLIERS["mule"] = SUPPLIERS["horse"] | {"generic.movemen
 SUPPLIERS["enderman"] = _MONSTER | {"generic.max_health": 40.0, "generic.movement_speed": 0.30000001192092896,
                                     "generic.attack_damage": 7.0, "generic.follow_range": 64.0,
                                     "generic.step_height": 1.0}
+SUPPLIERS["llama"] = SUPPLIERS["trader_llama"] = SUPPLIERS["donkey"] | {"generic.follow_range": 40.0}
 SUPPLIERS["husk"] = SUPPLIERS["zombie_villager"] = SUPPLIERS["zombie"]
 SUPPLIERS["stray"] = SUPPLIERS["skeleton"]
 SUPPLIERS["bogged"] = SUPPLIERS["skeleton"] | {"generic.max_health": 16.0}

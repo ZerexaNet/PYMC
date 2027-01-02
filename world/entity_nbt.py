@@ -37,7 +37,7 @@ _KEPT = {
     "rabbit": {},
     "wolf": {},
     "mooshroom": {}, "polar_bear": {}, "goat": {}, "fox": {"CanPickUpLoot": NbtByte(1)},
-    "horse": {}, "donkey": {}, "mule": {},
+    "horse": {}, "donkey": {}, "mule": {}, "llama": {}, "trader_llama": {},
     "chicken": {"IsChickenJockey": NbtByte(0)},
     "zombie": {"CanBreakDoors": NbtByte(0), "InWaterTime": -1, "DrownedConversionTime": -1},
     "skeleton": {"StrayConversionTime": -1},

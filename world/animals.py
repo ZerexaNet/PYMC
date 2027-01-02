@@ -3,7 +3,7 @@
 AgeableMob, Animal, BreedGoal, TemptGoal, FollowParentGoal, EatBlockGoal and Chicken.aiStep. ``tick`` runs for every
 living animal, ``goals`` decides the movement when one of these goals is active; otherwise the usual AI (native or
 Python) runs. Rabbits, wolves and horses have more goals: world/rabbit.py, world/wolf.py, world/horse.py,
-world/polar_bear.py, world/goat.py, world/fox.py.
+world/polar_bear.py, world/goat.py, world/fox.py, world/llama.py.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass
 from functools import lru_cache
 
-from . import fox, goat, horse, mooshroom, rabbit, wolf
+from . import fox, goat, horse, llama, mooshroom, rabbit, wolf
 
 BABY_AGE = -24000               # AgeableMob.BABY_START_AGE
 BREED_COOLDOWN = 6000
@@ -46,7 +46,8 @@ SPECIES = {
     "polar_bear": Species("", 0.0, 1.25 * 1.25),
     "goat": Species("goat_food", goat.WALK, goat.WALK),
     "fox": Species("fox_food", 0.0, 1.25 * 1.25),           # food does not tempt them
-} | dict.fromkeys(horse.KINDS, Species("horse_food", horse.factor(1.25), 1.0, tempted_by="horse_tempt_items"))
+} | dict.fromkeys(horse.KINDS, Species("horse_food", horse.factor(1.25), 1.0, tempted_by="horse_tempt_items")) | dict.fromkeys(
+    llama.KINDS, Species("llama_food", horse.factor(1.25), 1.0, tempted_by="llama_tempt_items"))
 
 
 @lru_cache(maxsize=None)
@@ -181,7 +182,8 @@ def goals(mob, server) -> bool:
 
 
 PANIC_SPEED = {"pig": 1.25, "cow": 2.0, "mooshroom": 2.0, "polar_bear": 4.0, "goat": 4.0, "fox": 2.2 * 2.2, "sheep": 1.25,
-               "chicken": 1.4, "rabbit": rabbit.factor(2.2), "wolf": 1.5, **dict.fromkeys(horse.KINDS, horse.factor(1.2))}
+               "chicken": 1.4, "rabbit": rabbit.factor(2.2), "wolf": 1.5 * 1.5, **dict.fromkeys(horse.KINDS, horse.factor(1.2)),
+               "trader_llama": horse.factor(2.0)}
 
 
 def _panic(mob, server) -> bool:
@@ -230,6 +232,9 @@ def _mates(mob, server) -> list:
     if mob.mob_type in horse.KINDS:
         from .fleeing import mobs_by_type
         found = mobs_by_type(server)
+        if mob.llama is not None:                   # a trader llama looks for its own kind only
+            return [other for kind in ("llama", "trader_llama") if mob.mob_type in ("llama", kind)
+                    for other in found.get(kind, ()) if horse.can_mate(mob, other)]
         return [other for kind in ("horse", "donkey") for other in found.get(kind, ()) if horse.can_mate(mob, other)]
     return [other for other in _others(mob, server) if mob.mob_type != "wolf" or wolf.can_mate(mob, other)]
 
@@ -435,6 +440,9 @@ async def run_events(server) -> None:
             await rabbit.eat_carrots(mob, server, *values)
         elif kind.startswith("arrow_"):
             from .arrows import run_event
+            await run_event(server, kind, mob, *values)
+        elif kind.startswith("spit_"):
+            from .spit import run_event
             await run_event(server, kind, mob, *values)
         elif kind == "moved":
             from handlers.play.entities import broadcast_teleport
