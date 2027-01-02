@@ -315,7 +315,8 @@ def damage_mob(server, entity, amount: float, source=None, damage_type: str | No
     from world.vibrations import post
     post(server, "entity_damage", (entity.x, entity.y, entity.z), entity)
     if entity.health > 0:
-        was_hurt(entity, server, source)
+        if damage_type != "minecraft:mob_attack_no_aggro":          # a goat: neither anger nor panic
+            was_hurt(entity, server, source)
         return False
     post(server, "entity_die", (entity.x, entity.y, entity.z), entity)
 

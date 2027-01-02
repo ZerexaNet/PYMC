@@ -507,6 +507,7 @@ SLOT_COMPONENT_TRIM = 35                 # minecraft:trim (ArmorTrim: material h
 SLOT_COMPONENT_MAP_ID = 26               # minecraft:map_id (MapId: VarInt)
 SLOT_COMPONENT_MAP_POST_PROCESSING = 28  # minecraft:map_post_processing (VarInt: 0 lock, 1 scale)
 SLOT_COMPONENT_BANNER_PATTERNS = 49      # minecraft:banner_patterns (list of pattern holder + DyeColor id)
+SLOT_COMPONENT_INSTRUMENT = 40           # minecraft:instrument (holder, 0: an inline definition)
 MAP_POST_PROCESSING = ("lock", "scale")
 SLOT_COMPONENT_WRITABLE_BOOK = 33        # minecraft:writable_book_content (list of Filterable<String> pages)
 SLOT_COMPONENT_WRITTEN_BOOK = 34         # minecraft:written_book_content (title, author, generation, pages, resolved)
@@ -732,6 +733,13 @@ def encode_slot_entry(item: ItemStack | None) -> bytes:
         components.extend(write_varint(SLOT_COMPONENT_MAP_POST_PROCESSING))
         components.extend(write_varint(MAP_POST_PROCESSING.index(nbt["map_post_processing"])))
         component_count += 1
+    if nbt.get("instrument"):
+        from .goat import HORNS
+        name = str(nbt["instrument"]).removeprefix("minecraft:").removesuffix("_goat_horn")
+        if name in HORNS:
+            components.extend(write_varint(SLOT_COMPONENT_INSTRUMENT))
+            components.extend(write_varint(HORNS.index(name) + 1))
+            component_count += 1
     banner_data = _banner_patterns_payload(nbt.get("banner_patterns"))
     if banner_data is not None:
         components.extend(write_varint(SLOT_COMPONENT_BANNER_PATTERNS))
@@ -854,6 +862,15 @@ def decode_slot_entry(data: bytes, offset: int = 0) -> tuple[ItemStack | None, i
             mode, offset = read_varint(data, offset)
             if 0 <= mode < len(MAP_POST_PROCESSING):
                 nbt["map_post_processing"] = MAP_POST_PROCESSING[mode]
+        elif component_type == SLOT_COMPONENT_INSTRUMENT:
+            from .goat import HORNS
+            number, offset = read_varint(data, offset)
+            if not number:                      # an inline definition: not parsed
+                offset = len(data)
+                removed_count = 0
+                break
+            if number <= len(HORNS):
+                nbt["instrument"] = f"minecraft:{HORNS[number - 1]}_goat_horn"
         elif component_type == SLOT_COMPONENT_BANNER_PATTERNS:
             from protocol.gamedata import synced_registries
             from world.workstations import DYE_COLORS

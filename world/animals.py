@@ -3,7 +3,7 @@
 AgeableMob, Animal, BreedGoal, TemptGoal, FollowParentGoal, EatBlockGoal and Chicken.aiStep. ``tick`` runs for every
 living animal, ``goals`` decides the movement when one of these goals is active; otherwise the usual AI (native or
 Python) runs. Rabbits, wolves and horses have more goals: world/rabbit.py, world/wolf.py, world/horse.py,
-world/polar_bear.py.
+world/polar_bear.py, world/goat.py.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass
 from functools import lru_cache
 
-from . import horse, mooshroom, rabbit, wolf
+from . import goat, horse, mooshroom, rabbit, wolf
 
 BABY_AGE = -24000               # AgeableMob.BABY_START_AGE
 BREED_COOLDOWN = 6000
@@ -44,6 +44,7 @@ SPECIES = {
     "rabbit": Species("rabbit_food", rabbit.factor(1.0), 0.0, breed_speed=rabbit.factor(0.8)),
     "wolf": Species("wolf_food", 0.0, 0.0),
     "polar_bear": Species("", 0.0, 1.25 * 1.25),
+    "goat": Species("goat_food", goat.WALK, goat.WALK),
 } | dict.fromkeys(horse.KINDS, Species("horse_food", horse.factor(1.25), 1.0, tempted_by="horse_tempt_items"))
 
 
@@ -64,6 +65,8 @@ def set_age(mob, age: int) -> None:
     was_baby = mob.age < 0
     mob.age = int(age)
     if was_baby != (mob.age < 0):
+        if mob.goat is not None:
+            goat.grew(mob)
         mob.refresh_profile()
 
 
@@ -96,6 +99,8 @@ def fall_in_love(mob, player, server) -> None:
 def finalize_spawn(mob, rng, group: dict, server=None) -> None:
     """AgeableMob.finalizeSpawn: from the second animal of a group on, 1 in 20 is a baby (every rabbit and polar bear,
     no wolf, 1 in 5 donkeys). Sheep.finalizeSpawn: the colour of a sheep that did not come from breeding or from saved data. See spawning.finalize_spawn."""
+    if mob.goat is not None:
+        goat.finalize_spawn(mob, rng)
     if mob.animal is not None:
         chance = {"rabbit": 1.0, "polar_bear": 1.0, "wolf": -1.0, "donkey": 0.2, "mule": 0.2}.get(mob.mob_type, 0.05)
         if group.get("animals", 0) > 0 and rng.random() <= chance:
@@ -170,7 +175,7 @@ def goals(mob, server) -> bool:
     return bool(active)
 
 
-PANIC_SPEED = {"pig": 1.25, "cow": 2.0, "mooshroom": 2.0, "polar_bear": 4.0, "sheep": 1.25,
+PANIC_SPEED = {"pig": 1.25, "cow": 2.0, "mooshroom": 2.0, "polar_bear": 4.0, "goat": 4.0, "sheep": 1.25,
                "chicken": 1.4, "rabbit": rabbit.factor(2.2), "wolf": 1.5, **dict.fromkeys(horse.KINDS, horse.factor(1.2))}
 
 
@@ -272,6 +277,8 @@ def offspring(mob, partner, server):
         child.color = _mixed(mob.color, partner.color)
     elif mob.mob_type == "mooshroom":
         child.coat = mooshroom.child_coat(mob, partner)
+    elif mob.goat is not None:
+        goat.inherit(child, mob, partner)
     elif mob.mob_type == "rabbit":
         child.coat = rabbit.child_coat(mob, partner, server)
     elif mob.mob_type == "wolf":                    # Wolf.getBreedOffspring
@@ -409,6 +416,9 @@ async def run_events(server) -> None:
         elif kind == "bite":
             if mob.alive and mob.health > 0:
                 await wolf.bite(mob, *values, server)
+        elif kind == "ram":
+            if mob.alive and mob.health > 0:
+                await goat.strike(mob, *values, server)
         elif kind == "carrots":
             await rabbit.eat_carrots(mob, server, *values)
         elif kind.startswith("arrow_"):

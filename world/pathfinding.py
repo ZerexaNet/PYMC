@@ -23,7 +23,8 @@ from .mob_physics import JUMP, SINKS, collisions, step_of, width_of
 # PathType.getMalus: what a step there costs, negative: never
 COSTS = (-1, 0, 0, 0, 0, -1, 0, -1, -1, 8, 8, 0, -1, 8, 16, 8, -1, 0, -1, -1, 4, -1, 8, 0, 0, 0)
 _ANIMAL = {DANGER_FIRE: 16, DAMAGE_FIRE: -1}
-_OWN_COSTS = {"chicken": _ANIMAL | {WATER: 0}, "enderman": {WATER: -1}, "wolf": _ANIMAL | {DANGER_POWDER_SNOW: -1}}
+_OWN_COSTS = {"chicken": _ANIMAL | {WATER: 0}, "enderman": {WATER: -1}, "wolf": _ANIMAL | {DANGER_POWDER_SNOW: -1},
+              "goat": _ANIMAL | {DANGER_POWDER_SNOW: -1}}
 # getPathTypeStatic: what the block below makes of an open one
 _ABOVE = {OPEN: OPEN, WATER: OPEN, LAVA: OPEN, WALKABLE: OPEN, DAMAGE_FIRE: DAMAGE_FIRE, DAMAGE_OTHER: DAMAGE_OTHER,
           STICKY_HONEY: STICKY_HONEY, POWDER_SNOW: DANGER_POWDER_SNOW, DAMAGE_CAUTIOUS: DAMAGE_CAUTIOUS,
@@ -346,6 +347,21 @@ class _Search:
             nodes.append(nodes[-1].came_from)
         self.found = nodes[::-1], reached
 
+    def flood(self, far: float):
+        """Every place within this distance that it can walk to, one node per step; in the end in self.found"""
+        start = self.start()
+        start.closed, todo = True, deque((start,))
+        places = {(start.x, start.y, start.z)}
+        while todo:
+            node = todo.popleft()
+            yield
+            for near in self.neighbours(node):
+                if not near.closed and near.distance(start.x, start.y, start.z) < far:
+                    near.closed = True
+                    places.add((near.x, near.y, near.z))
+                    todo.append(near)
+        self.found = places
+
     def points(self, nodes) -> list[tuple]:
         """Path.getEntityPosAtNode of each: (x, y, z, height of the ground, cost)"""
         middle = math.floor(self.width + 1.0) * 0.5
@@ -451,6 +467,20 @@ def plan(mob, server, x: float, y: float, z: float, reach: int = 0) -> bool | No
     nav.points = search.points(nodes)
     _skip_start(mob, nav)
     return nav.reached
+
+
+def reachable(mob, server, far: float) -> set | None:
+    """All places within this distance that it can walk to. None: ask again in the next tick"""
+    nav, view = mob.nav, view_of(server)
+    if nav.search is None:
+        nav.search = _Search(view, mob)
+        nav.search.steps = nav.search.flood(far)
+        view.queue.append(nav.search)
+    search = nav.search
+    _run_queue(view)
+    if search.found is not None:
+        nav.search = None
+    return search.found
 
 
 def _run_queue(view: View) -> None:

@@ -523,30 +523,47 @@ async def _hurt_minecart(server, arrow, cart, damage: float) -> bool:
     return True
 
 
+def _keeps(target) -> float:
+    """What is left of a knockback with the target's resistance"""
+    attributes = getattr(target, "attributes", None)
+    return 1.0 if attributes is None else max(0.0, 1.0 - attributes.value("generic.knockback_resistance"))
+
+
+def knocked(target, dx: float, dz: float, strength: float, motion: tuple | None = None) -> tuple[float, float, float]:
+    """LivingEntity.knockback: the velocity of a player or mob afterwards. ``dx``, ``dz``: the direction, of length 1"""
+    if motion is None:
+        motion = (getattr(target, "last_motion", (0.0, 0.0, 0.0)) if hasattr(target, "inventory_obj")
+                  else (target.vx, target.vy, target.vz))
+    vx, vy, vz = motion
+    strength *= _keeps(target)
+    if strength > 0:
+        vx, vz = vx / 2 + dx * strength, vz / 2 + dz * strength
+        vy = min(0.4, max(vy, 0.0) / 2 + strength) if target.on_ground else vy
+    return vx, vy, vz
+
+
+async def send_motion(server, target, motion: tuple) -> None:
+    if hasattr(target, "inventory_obj"):
+        from types import SimpleNamespace
+        vx, vy, vz = motion
+        await _send_velocity(server, SimpleNamespace(entity_id=target.entity_id, vx=vx, vy=vy, vz=vz), [target])
+    else:
+        target.vx, target.vy, target.vz = motion
+        target.on_ground, target.support = False, None
+
+
 async def _push(server, arrow, target) -> None:
-    """LivingEntity.knockback of the hit, and what Punch adds (doKnockback)"""
+    """The knockback of the hit, and what Punch adds (doKnockback)"""
     from .item_properties import get_enchantment_level
     length = math.hypot(arrow.vx, arrow.vz)
     if length < 1.0e-4:
         return
     dx, dz = arrow.vx / length, arrow.vz / length
-    attributes = getattr(target, "attributes", None)
-    keep = 1.0 if attributes is None else max(0.0, 1.0 - attributes.value("generic.knockback_resistance"))
-    punch = get_enchantment_level(arrow.weapon, "punch") * 0.6 * keep
-    is_player = hasattr(target, "inventory_obj")
-    vx, vy, vz = getattr(target, "last_motion", (0.0, 0.0, 0.0)) if is_player else (target.vx, target.vy, target.vz)
-    strength = 0.4 * keep
-    if strength > 0:
-        vx, vz = vx / 2 + dx * strength, vz / 2 + dz * strength
-        vy = min(0.4, max(vy, 0.0) / 2 + strength) if target.on_ground else vy
+    punch = get_enchantment_level(arrow.weapon, "punch") * 0.6 * _keeps(target)
+    vx, vy, vz = knocked(target, dx, dz, 0.4)
     if punch > 0:
         vx, vy, vz = vx + dx * punch, vy + 0.1, vz + dz * punch
-    if is_player:
-        from types import SimpleNamespace
-        await _send_velocity(server, SimpleNamespace(entity_id=target.entity_id, vx=vx, vy=vy, vz=vz), [target])
-    else:
-        target.vx, target.vy, target.vz = vx, vy, vz
-        target.on_ground = False
+    await send_motion(server, target, (vx, vy, vz))
 
 
 async def _apply_effects(server, arrow, target) -> None:
