@@ -487,7 +487,10 @@ async def _hurt_player(server, arrow, player, damage: float) -> bool:
     if player.health + getattr(player, "absorption", 0.0) >= before:
         return False
     owner = arrow.owner
+    from .wolf import owner_fights, owner_hurt
+    owner_hurt(server, player, owner)
     if hasattr(owner, "inventory_obj"):
+        owner_fights(server, owner, player)
         fire(owner, "player_hurt_entity", server, entity=player, damage="arrow", direct=arrow)
     elif owner is not None and player.health <= 0:
         fire(player, "entity_killed_player", server, entity=owner)

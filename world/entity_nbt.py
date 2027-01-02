@@ -15,8 +15,10 @@ from protocol.nbt import NbtByte, NbtDouble, NbtFloat, NbtIntArray, NbtShort
 
 from . import mob_equipment
 from .monsters import ZOMBIES, set_baby
+from .rabbit import COATS
 from .slime import set_size
 from .snbt import copy, is_number, number
+from .wolf import COATS as WOLF_COATS
 
 _DYES = ("white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple",
          "blue", "brown", "green", "red", "black")
@@ -32,6 +34,8 @@ _KEPT = {
     "pig": {"Saddle": NbtByte(0)},
     "cow": {},
     "sheep": {},
+    "rabbit": {},
+    "wolf": {},
     "chicken": {"IsChickenJockey": NbtByte(0)},
     "zombie": {"CanBreakDoors": NbtByte(0), "InWaterTime": -1, "DrownedConversionTime": -1},
     "skeleton": {"StrayConversionTime": -1},
@@ -175,6 +179,15 @@ def save_mob(mob, tag: dict) -> dict:
         tag["Size"] = mob.size - 1
     if mob.mob_type == "chicken":
         tag["EggLayTime"] = mob.egg_time
+    if mob.mob_type == "rabbit":
+        tag.update(RabbitType=COATS[mob.coat], MoreCarrotTicks=mob.more_carrots)
+    if mob.mob_type == "wolf":
+        if mob.owner is not None:
+            tag["Owner"] = uuid_to_nbt(mob.owner)
+        tag.update(Sitting=_flag(mob.sitting), CollarColor=NbtByte(_DYES.index(mob.collar)),
+                   variant="minecraft:" + mob.coat, AngerTime=mob.anger_ticks)
+        if mob.angry_at is not None:
+            tag["AngryAt"] = uuid_to_nbt(mob.angry_at)
     if mob.mob_type == "sheep":
         tag["Sheared"] = _flag(mob.sheared)
         tag["Color"] = NbtByte(_DYES.index(mob.color))
@@ -245,6 +258,21 @@ def load_mob(mob, tag: dict) -> None:
         set_baby(mob, bool(number(tag.get("IsBaby"))))
     if mob.mob_type == "chicken" and is_number(tag.get("EggLayTime")):
         mob.egg_time = _as_type(tag["EggLayTime"], 0)
+    if mob.mob_type == "rabbit":
+        number_of = int(number(tag.get("RabbitType")))
+        mob.coat = next((coat for coat, n in COATS.items() if n == number_of), "brown")
+        mob.more_carrots = _as_type(tag.get("MoreCarrotTicks"), 0)
+    if mob.mob_type == "wolf":
+        owner = uuid_from_nbt(tag.get("Owner"))
+        if owner is not None:
+            mob.owner, mob.tame = owner, True
+        mob.sitting = mob.sits = bool(number(tag.get("Sitting")))
+        coat = str(tag.get("variant", "")).removeprefix("minecraft:")
+        mob.coat = coat if coat in WOLF_COATS else mob.coat
+        if is_number(tag.get("CollarColor")):
+            color = int(number(tag["CollarColor"]))
+            mob.collar = _DYES[color] if 0 <= color < 16 else "white"
+        mob.anger_ticks, mob.angry_at = _as_type(tag.get("AngerTime"), 0), uuid_from_nbt(tag.get("AngryAt"))
     if mob.mob_type == "sheep":
         mob.sheared = bool(number(tag.get("Sheared")))
         color = int(number(tag.get("Color")))

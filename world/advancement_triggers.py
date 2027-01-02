@@ -120,8 +120,13 @@ def _entity_is(ctx, entity, predicate: dict) -> bool:
             getattr(entity, "mob_type", None) or getattr(entity, "variant", None) or entity.kind)
         return "minecraft:" + _short(name) in wanted
     point = (entity.x, entity.y, entity.z)
+
+    def own(wanted) -> bool:                        # EntitySubPredicate
+        if set(wanted) != {"type", "variant"} or wanted["type"] != "minecraft:wolf":
+            raise Unsupported("type_specific")
+        return getattr(entity, "mob_type", None) == "wolf" and "minecraft:" + entity.coat == wanted["variant"]
     return _check(predicate, {
-        "type": kind, "distance": distance, "equipment": equipment,
+        "type": kind, "type_specific": own, "distance": distance, "equipment": equipment,
         "location": lambda location: _location_is(ctx, point, location),
         # Entity.getOnPos: 1.0E-5 below the feet
         "stepping_on": lambda location: bool(getattr(entity, "on_ground", False))
@@ -236,6 +241,7 @@ _MATCHERS = {
     "effects_changed": _effects,
     "fall_from_height": _fall,
     "bred_animals": _bred,
+    "tame_animal": _entity,
     "avoid_vibration": _always,
 }
 _index: dict[str, list] = {}

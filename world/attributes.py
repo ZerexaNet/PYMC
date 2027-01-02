@@ -63,6 +63,10 @@ SUPPLIERS = {
     "spider": _MONSTER | {"generic.max_health": 16.0, "generic.movement_speed": 0.30000001192092896},
 }
 SUPPLIERS["slime"] = _MONSTER
+SUPPLIERS["rabbit"] = _MOB | {"generic.max_health": 3.0, "generic.movement_speed": 0.30000001192092896,
+                              "generic.attack_damage": 3.0}
+SUPPLIERS["wolf"] = _MOB | {"generic.max_health": 8.0, "generic.movement_speed": 0.30000001192092896,
+                            "generic.attack_damage": 4.0}
 SUPPLIERS["enderman"] = _MONSTER | {"generic.max_health": 40.0, "generic.movement_speed": 0.30000001192092896,
                                     "generic.attack_damage": 7.0, "generic.follow_range": 64.0,
                                     "generic.step_height": 1.0}

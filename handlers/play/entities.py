@@ -167,7 +167,27 @@ def build_mob_data(mob) -> bytes:
         out += write_ubyte(18) + write_varint(8) + write_boolean(mob.stared)
     if mob.mob_type == "sheep":
         out += write_ubyte(17) + write_varint(0) + write_ubyte(_DYES.index(mob.color) | (0x10 if mob.sheared else 0))
+    for index, kind, value in mob.own_data():
+        out += write_ubyte(index) + _own_value(kind, value)
     return bytes(out + write_ubyte(0xFF))
+
+
+def _own_value(kind: str, value) -> bytes:
+    """An entity data value with the id of its serializer (EntityDataSerializers)"""
+    from protocol.gamedata import registry_index
+    from world.entity_nbt import _DYES
+    if kind == "byte":
+        return write_varint(0) + write_ubyte(value)
+    if kind == "int":
+        return write_varint(1) + write_varint(value)
+    if kind == "dye":
+        return write_varint(1) + write_varint(_DYES.index(value))
+    if kind == "bool":
+        return write_varint(8) + write_boolean(value)
+    if kind == "uuid":                              # optional
+        return write_varint(13) + write_boolean(value is not None) + (b"" if value is None else write_uuid(value))
+    assert kind == "wolf_variant"                   # a registry holder: 0 would be an inline definition
+    return write_varint(23) + write_varint(registry_index("minecraft:wolf_variant")["minecraft:" + value] + 1)
 
 
 def _mob_flags(mob) -> int:
@@ -194,7 +214,9 @@ async def sync_mob_state(server):
     for mob in server.entity_manager.of_kind("mob"):
         state = (mob.health, mob.custom_name, mob.custom_name_visible, mob.silent, mob.no_gravity, mob.glowing,
                  mob.sheared, mob.color, mob.baby, mob.fire_ticks > 0, mob.size, mob.creepy, mob.stared, mob.attributes_version,
-                 mob.draw_ticks is not None, mob.arrow_count, _mob_flags(mob))
+                 mob.draw_ticks is not None, mob.arrow_count, _mob_flags(mob),
+                 # the clients only need to know whether a wolf is angry
+                 tuple(value > 0 if index == 21 else value for index, _, value in mob.own_data()))
         if state == getattr(mob, "_sent_state", None):
             continue
         mob._sent_state = state
@@ -241,11 +263,13 @@ async def broadcast_teleport(server, entity):
             await _send_entity_teleport(conn, entity)
 
 
-async def sync_jumping_slimes(server, tick_count: int):
-    """A jump is about as long as the pause between two regular updates: send slimes in the air every 3 ticks."""
+async def sync_quick_mobs(server, tick_count: int):
+    """A jump is about as long as the pause between two regular updates: send slimes and rabbits in the air every 3
+    ticks, and running wolves."""
     if tick_count % 3 == 0:
         for mob in server.entity_manager.of_kind("mob"):
-            if mob.mob_type == "slime" and mob.airborne:
+            if (mob.airborne or (mob.mob_type == "rabbit" and mob.hop_wait > 7)
+                    or (mob.mob_type == "wolf" and (abs(mob.vx) > 0.05 or abs(mob.vz) > 0.05))):
                 await broadcast_teleport(server, mob)
 
 

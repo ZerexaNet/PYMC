@@ -1202,10 +1202,10 @@ class MinecraftServer:
         # 基础玩家生存规则
         await self._tick_players(tick_count)
         self.entity_manager.tick()
-        from handlers.play.entities import sync_jumping_slimes, sync_minecarts, sync_mob_state
+        from handlers.play.entities import sync_minecarts, sync_mob_state, sync_quick_mobs
         from world.entity_storage import UPDATE_INTERVAL
         await sync_minecarts(self)
-        await sync_jumping_slimes(self, tick_count)
+        await sync_quick_mobs(self, tick_count)
         await self._process_world_effects()
         from world.animals import run_events
         await run_events(self)
@@ -1603,6 +1603,9 @@ class MinecraftServer:
                     mob_name = entity.metadata.get("mob_type", "生物")
                     before = player.health + getattr(player, "absorption", 0.0)
                     await _damage_player(player, damage, mob_name, self)
+                    if player.health + getattr(player, "absorption", 0.0) < before:
+                        from world.wolf import owner_hurt
+                        owner_hurt(self, player, entity)
                     if 0 < player.health and player.health + getattr(player, "absorption", 0.0) < before:
                         from world.monsters import after_hit
                         await after_hit(entity, player, self)
