@@ -156,49 +156,42 @@ PANIC_SPEED = {"pig": 1.25, "cow": 2.0, "sheep": 1.25, "chicken": 1.4}
 
 def _panic(mob, server) -> bool:
     """PanicGoal: run to random places within 5 blocks for as long as the last damage is remembered"""
+    from . import pathfinding
     if mob.panic_ticks > 0:
         mob.panic_ticks -= 1
     if mob.panic_to is None and mob.panic_ticks <= 0:
         return False
-    if not mob.on_ground:                           # keeps the knockback
+    if not mob.on_ground and not mob.in_water and not mob.nav.jumping:          # keeps the knockback
         return True
-    if mob.panic_to is not None:
-        x, z, left = mob.panic_to
-        dx, dz = x - mob.x, z - mob.z
-        if left <= 0 or math.hypot(dx, dz) < 0.7 or mob.vx * dx + mob.vz * dz < 0.0:       # there, or bounced off
-            mob.panic_to = None
-            if mob.panic_ticks <= 0:
-                return False
-        else:
-            mob.panic_to = x, z, left - 1
-    if mob.panic_to is None:
-        for _ in range(10):                         # DefaultRandomPos.getPos(mob, 5, 4)
-            x, z = mob.x + _rng.randint(-5, 5), mob.z + _rng.randint(-5, 5)
-            if math.hypot(x - mob.x, z - mob.z) >= 1.0 and mob._can_occupy(server, x, mob.y, z):
-                mob.panic_to = x, z, 60
-                break
-        else:
-            return False
-    dx, dz = mob.panic_to[0] - mob.x, mob.panic_to[1] - mob.z
-    speed = float(mob.profile.get("speed", 0.05)) * PANIC_SPEED.get(mob.mob_type, 1.25) / math.hypot(dx, dz)
-    mob.vx, mob.vz = dx * speed, dz * speed
-    mob.yaw = math.degrees(math.atan2(-dx, dz))
-    return True
+    speed = float(mob.profile.get("speed", 0.05)) * PANIC_SPEED.get(mob.mob_type, 1.25)
+    if mob.panic_to is not None and pathfinding.follow(mob, speed):
+        return True
+    mob.panic_to = None
+    if mob.panic_ticks <= 0:
+        return False
+    view = pathfinding.view_of(server)
+    for _ in range(10):                             # DefaultRandomPos.getPos(mob, 5, 4)
+        x, z = mob.x + _rng.randint(-5, 5), mob.z + _rng.randint(-5, 5)
+        y = pathfinding.settle(view, math.floor(x), math.floor(mob.y + 0.5), math.floor(z))
+        if (math.hypot(x - mob.x, z - mob.z) < 1.0 or abs(y - mob.y) > 4.5
+                or view.walk(math.floor(x), y, math.floor(z)) != pathfinding.WALKABLE):
+            continue
+        if pathfinding.plan(mob, server, x, y, z) is None:
+            return True
+        mob.panic_to = x, z
+        pathfinding.follow(mob, speed)
+        return True
+    return False
 
 
-def _walk_to(mob, target, factor: float, stop_squared: float) -> None:
-    dx, dz = target.x - mob.x, target.z - mob.z
+def _walk_to(mob, target, factor: float, stop_squared: float, server) -> None:
+    from .pathfinding import walk
     if mob.distance_squared_to(target.x, target.y, target.z) < stop_squared:
+        mob.nav.stop()
         mob.vx = mob.vz = 0.0
         mob._look_at(target.x, target.y, target.z)
         return
-    distance = math.hypot(dx, dz)
-    if distance < 1.0e-4:
-        mob.vx = mob.vz = 0.0
-        return
-    speed = float(mob.profile.get("speed", 0.05)) * factor
-    mob.vx, mob.vz = dx / distance * speed, dz / distance * speed
-    mob.yaw = math.degrees(math.atan2(-dx, dz))
+    walk(mob, server, target.x, target.y, target.z, float(mob.profile.get("speed", 0.05)) * factor)
 
 
 def _others(mob, server):
@@ -216,7 +209,7 @@ def _breed(mob, server) -> bool:
         partner = mob.partner = min(near, key=lambda pair: pair[0])[1] if near else None
         if partner is None:
             return False
-    _walk_to(mob, partner, 1.0, 1.0)
+    _walk_to(mob, partner, 1.0, 1.0, server)
     mob.love_time += 1
     if mob.love_time >= 60:
         if mob.distance_squared_to(partner.x, partner.y, partner.z) < 9.0:
@@ -303,7 +296,7 @@ def _tempt(mob, server) -> bool:
             mob.tempted, mob.calm_down = False, 100
         return False
     mob.tempted = True
-    _walk_to(mob, best, mob.animal.tempt_speed, 6.25)
+    _walk_to(mob, best, mob.animal.tempt_speed, 6.25, server)
     return True
 
 
@@ -322,7 +315,7 @@ def _follow_parent(mob, server) -> bool:
         mob.parent = None
         return False
     mob.parent = parent
-    _walk_to(mob, parent, mob.animal.follow_speed, 0.0)
+    _walk_to(mob, parent, mob.animal.follow_speed, 0.0, server)
     return True
 
 

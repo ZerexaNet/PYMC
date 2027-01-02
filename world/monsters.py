@@ -128,8 +128,8 @@ def was_hurt(mob, server, attacker) -> None:
     elif getattr(mob, "mob_type", None) == "enderman":
         from .enderman import hurt
         hurt(mob, server, attacker)
-    elif getattr(mob, "mob_type", None) in SKELETONS:
-        from .skeleton import hurt
+    elif getattr(mob, "mob_type", None) in UNDEAD | {"creeper", "spider"}:
+        from .hunting import hurt
         hurt(mob, attacker)
 
 

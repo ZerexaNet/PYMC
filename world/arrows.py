@@ -19,9 +19,6 @@ ARROWS = frozenset({"minecraft:arrow", "minecraft:tipped_arrow", "minecraft:spec
 SOUND_NEUTRAL = 6
 _rng = random.Random()
 
-# EntityType width; slimes and endermen have it in their profile
-_WIDTHS = {"pig": 0.9, "cow": 0.9, "sheep": 0.9, "chicken": 0.4, "spider": 1.4}
-
 
 def is_arrow(item_id: str) -> bool:
     return item_id in ARROWS
@@ -47,8 +44,8 @@ def box_of(entity) -> tuple:
     elif entity.kind == "arrow":
         half, height = HALF_WIDTH, HEIGHT
     else:
-        half, height = entity.profile.get("width"), float(entity.profile.get("height", 1.8))
-        half = (half or _WIDTHS.get(entity.mob_type, 0.6) * (0.5 if entity.baby else 1.0)) / 2
+        from .mob_physics import width_of
+        half, height = width_of(entity) / 2, float(entity.profile.get("height", 1.8))
     return entity.x - half, entity.y, entity.z - half, entity.x + half, entity.y + height, entity.z + half
 
 

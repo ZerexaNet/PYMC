@@ -24,7 +24,7 @@ def goals(mob, server) -> bool:
             target = None
     if target is None:
         _watch_for_stares(mob, server)
-        mob._tick_wander()
+        mob._tick_wander(server)
         return True
     distance = mob.distance_squared_to(target.x, target.y, target.z)
     if is_looking_at(target, mob, server) and distance <= 256.0:
@@ -40,7 +40,7 @@ def goals(mob, server) -> bool:
             mob.far_ticks = 0
             return True
     from .animals import _walk_to
-    _walk_to(mob, target, 1.5, 1.0)                 # movement speed 0.3 + 0.15 while attacking
+    _walk_to(mob, target, 1.5, 1.0, server)         # movement speed 0.3 + 0.15 while attacking
     return True
 
 

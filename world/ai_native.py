@@ -361,6 +361,8 @@ class NativeMobAiEngine:
             mob.target_username = players[target_player_index].username
         elif mob.profile.get("category") == "hostile":
             mob.target_username = None
+        # the way there: world/pathfinding.py
+        mob.strolling = bool(out_has_target) and target_player_index < 0 and mob.profile.get("category") != "hostile"
         # the binary has one speed per kind: apply the mob's own (movement_speed, baby zombies) while it walks
         factor = getattr(mob, "speed_factor", 1.0)
         if factor != 1.0 and (out_has_target or (mob.profile.get("category") == "hostile" and target_player_index >= 0)):

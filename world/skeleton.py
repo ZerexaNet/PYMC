@@ -6,13 +6,13 @@ from __future__ import annotations
 import math
 import random
 
-from .enderman import PLAYER_EYES, _attackable
+from . import hunting
+from .enderman import PLAYER_EYES
 from .mob_equipment import OFF, holds_bow, item
 
 EYE_HEIGHT = 1.74
 RADIUS_SQUARED = 15.0 ** 2
 DRAW_TICKS = 20
-FORGET_TICKS = 60
 # the effect their arrows carry: Stray.getArrow, Bogged.getArrow
 ARROW_EFFECTS = {"stray": ("slowness", 600), "bogged": ("poison", 100)}
 _rng = random.Random()
@@ -20,18 +20,18 @@ _rng = random.Random()
 
 def goals(mob, server) -> bool:
     if not holds_bow(mob):
-        _stop(mob)
-        return False
+        mob.aiming, mob.draw_ticks = False, None
+        return hunting.goals(mob, server)
     if mob.draw_ticks is not None:
         mob.draw_ticks += 1
-    target = _target(mob, server)
+    target = hunting.find_target(mob, server)
     if target is None:
         _stop(mob)
-        mob._tick_wander()
+        mob._tick_wander(server)
         return True
     mob.aiming = True
     distance = mob.distance_squared_to(target.x, target.y, target.z)
-    seen = sees(mob, target, server)
+    seen = hunting.sees(mob, target, server)
     if seen != (mob.see_time > 0):
         mob.see_time = 0
     mob.see_time += 1 if seen else -1
@@ -50,11 +50,11 @@ def goals(mob, server) -> bool:
         _strafe(mob, target, server)
     else:
         from .animals import _walk_to
-        _walk_to(mob, target, 1.0, 1.0)
+        _walk_to(mob, target, 1.0, 1.0, server)
         mob.strafe_time = -1
     mob._look_at(target.x, target.y + PLAYER_EYES - EYE_HEIGHT, target.z)
     if mob.draw_ticks is not None:
-        if not seen and mob.see_time < -FORGET_TICKS:
+        if not seen and mob.see_time < -hunting.FORGET_TICKS:
             mob.draw_ticks = None
         elif seen and mob.draw_ticks >= DRAW_TICKS:
             shoot(mob, target, server, mob.draw_ticks)
@@ -62,7 +62,7 @@ def goals(mob, server) -> bool:
             mob.shot_wait = _interval(mob, server)
     else:
         mob.shot_wait -= 1
-        if mob.shot_wait <= 0 and mob.see_time >= -FORGET_TICKS:
+        if mob.shot_wait <= 0 and mob.see_time >= -hunting.FORGET_TICKS:
             mob.draw_ticks = 0
     return True
 
@@ -75,39 +75,6 @@ def _interval(mob, server) -> int:
     """getAttackInterval and getHardAttackInterval"""
     hard = str(server.config.get("difficulty", "normal")).lower() == "hard"
     return (20 if hard else 40) + (30 if mob.mob_type == "bogged" else 0)
-
-
-def _target(mob, server):
-    """NearestAttackableTargetGoal: a player it sees, until that one is out of reach or 60 ticks out of sight"""
-    reach = float(mob.profile["follow_range"]) ** 2
-    if mob.target_username is not None:
-        for player in server.get_online_players():
-            if (player.username == mob.target_username and _attackable(player) and mob.see_time > -FORGET_TICKS
-                    and mob.distance_squared_to(player.x, player.y, player.z) <= reach):
-                return player
-        mob.target_username = None
-    if (mob.age_ticks + mob.entity_id) % 5:
-        return None
-    near = [(distance, k, p) for k, p in enumerate(server.get_online_players()) if _attackable(p)
-            and (distance := mob.distance_squared_to(p.x, p.y, p.z)) <= reach]
-    for _, _, player in sorted(near, key=lambda entry: entry[:2]):
-        if sees(mob, player, server):
-            mob.target_username, mob.see_time = player.username, 0
-            return player
-    return None
-
-
-def hurt(mob, attacker) -> None:
-    """HurtByTargetGoal"""
-    if attacker is not None and _attackable(attacker):
-        mob.target_username, mob.see_time = attacker.username, 0
-
-
-def sees(mob, player, server) -> bool:
-    """LivingEntity.hasLineOfSight"""
-    from .block_shapes import raycast
-    eyes = PLAYER_EYES - 0.35 if getattr(player, "sneaking", False) else PLAYER_EYES
-    return raycast(server.get_block_at, (mob.x, mob.y + EYE_HEIGHT, mob.z), (player.x, player.y + eyes, player.z)) is None
 
 
 def _strafe(mob, target, server) -> None:
