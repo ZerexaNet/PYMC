@@ -6,19 +6,22 @@ from .enderman import PLAYER_EYES, _attackable
 
 FORGET_TICKS = 60
 FORGET_ATTACKER_TICKS = 300
-EYES = {"creeper": 1.445, "spider": 0.65}
+EYES = {"creeper": 1.445, "spider": 0.65, "wolf": 0.68, "rabbit": 0.425, "sheep": 1.235}
 
 
 def eyes_of(mob) -> float:
     return EYES.get(mob.mob_type, 1.74) * (0.535 if mob.baby else 1.0)
 
 
-def sees(mob, player, server) -> bool:
-    """LivingEntity.hasLineOfSight"""
+def sees(mob, target, server) -> bool:
+    """LivingEntity.hasLineOfSight, to a player or a mob"""
     from .block_shapes import raycast
-    eyes = PLAYER_EYES - 0.35 if getattr(player, "sneaking", False) else PLAYER_EYES
+    if getattr(target, "mob_type", None) is not None:
+        eyes = eyes_of(target)
+    else:
+        eyes = PLAYER_EYES - 0.35 if getattr(target, "sneaking", False) else PLAYER_EYES
     return raycast(server.get_block_at, (mob.x, mob.y + eyes_of(mob), mob.z),
-                   (player.x, player.y + eyes, player.z)) is None
+                   (target.x, target.y + eyes, target.z)) is None
 
 
 def find_target(mob, server):

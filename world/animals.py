@@ -2,7 +2,7 @@
 
 AgeableMob, Animal, BreedGoal, TemptGoal, FollowParentGoal, EatBlockGoal and Chicken.aiStep. ``tick`` runs for every
 living animal, ``goals`` decides the movement when one of these goals is active; otherwise the usual AI (native or
-Python) runs. Mobs walk straight to their target: PyMC has no path finding.
+Python) runs. Rabbits and wolves have more goals: world/rabbit.py, world/wolf.py.
 """
 
 from __future__ import annotations
@@ -12,6 +12,8 @@ import random
 import uuid
 from dataclasses import dataclass
 from functools import lru_cache
+
+from . import rabbit, wolf
 
 BABY_AGE = -24000               # AgeableMob.BABY_START_AGE
 BREED_COOLDOWN = 6000
@@ -27,6 +29,7 @@ class Species:
     tempt_speed: float          # factors on the walking speed
     follow_speed: float
     also_tempts: frozenset = frozenset()
+    breed_speed: float = 1.0
 
 
 SPECIES = {
@@ -34,6 +37,9 @@ SPECIES = {
     "cow": Species("cow_food", 1.25, 1.25),
     "sheep": Species("sheep_food", 1.1, 1.1),
     "chicken": Species("chicken_food", 1.0, 1.1),
+    # their babies do not follow the parents, and wolves only beg
+    "rabbit": Species("rabbit_food", rabbit.factor(1.0), 0.0, breed_speed=rabbit.factor(0.8)),
+    "wolf": Species("wolf_food", 0.0, 0.0),
 }
 
 
@@ -83,13 +89,18 @@ def fall_in_love(mob, player, server) -> None:
     _queue(server, ("status", mob, EVENT_LOVE))
 
 
-def finalize_spawn(mob, rng, group: dict) -> None:
-    """AgeableMob.finalizeSpawn: from the second animal of a group on, 1 in 20 is a baby. Sheep.finalizeSpawn: the
+def finalize_spawn(mob, rng, group: dict, server=None) -> None:
+    """AgeableMob.finalizeSpawn: from the second animal of a group on, 1 in 20 is a baby (every rabbit, no wolf). Sheep.finalizeSpawn: the
     colour of a sheep that did not come from breeding or from saved data. See spawning.finalize_spawn."""
     if mob.animal is not None:
-        if group.get("animals", 0) > 0 and rng.random() <= 0.05:
+        chance = {"rabbit": 1.0, "wolf": -1.0}.get(mob.mob_type, 0.05)
+        if group.get("animals", 0) > 0 and rng.random() <= chance:
             set_age(mob, BABY_AGE)
         group["animals"] = group.get("animals", 0) + 1
+    if mob.mob_type == "rabbit":
+        mob.coat = group.setdefault("coat", rabbit.random_coat(mob, server, rng))
+    if mob.mob_type == "wolf":
+        mob.coat = group.setdefault("coat", wolf.coat_of_biome(mob, server))
     if mob.mob_type == "sheep":
         roll = rng.randrange(100)
         mob.color = ("black" if roll < 5 else "gray" if roll < 10 else "light_gray" if roll < 15
@@ -143,7 +154,7 @@ def goals(mob, server) -> bool:
     """The goals above the random stroll, by priority. True: one of them moved the mob in this tick."""
     active = (((mob.panic_ticks or mob.panic_to) and _panic(mob, server))
               or (mob.in_love > 0 and _breed(mob, server)) or _tempt(mob, server)
-              or (mob.age < 0 and _follow_parent(mob, server))
+              or (mob.age < 0 and mob.animal.follow_speed and _follow_parent(mob, server))
               or (mob.mob_type == "sheep" and _eat_grass(mob, server)))
     if active:
         mob.target_x = mob.target_y = mob.target_z = None           # the stroll starts anew afterwards
@@ -151,7 +162,7 @@ def goals(mob, server) -> bool:
     return bool(active)
 
 
-PANIC_SPEED = {"pig": 1.25, "cow": 2.0, "sheep": 1.25, "chicken": 1.4}
+PANIC_SPEED = {"pig": 1.25, "cow": 2.0, "sheep": 1.25, "chicken": 1.4, "rabbit": rabbit.factor(2.2), "wolf": 1.5}
 
 
 def _panic(mob, server) -> bool:
@@ -205,11 +216,12 @@ def _breed(mob, server) -> bool:
     if partner is None or not partner.alive or partner.health <= 0 or partner.in_love <= 0:
         mob.love_time = 0
         near = [(d, other) for other in _others(mob, server) if other.in_love > 0
+                and (mob.mob_type != "wolf" or wolf.can_mate(mob, other))
                 and (d := mob.distance_squared_to(other.x, other.y, other.z)) <= 64.0]
         partner = mob.partner = min(near, key=lambda pair: pair[0])[1] if near else None
         if partner is None:
             return False
-    _walk_to(mob, partner, 1.0, 1.0, server)
+    _walk_to(mob, partner, mob.animal.breed_speed, 1.0, server)
     mob.love_time += 1
     if mob.love_time >= 60:
         if mob.distance_squared_to(partner.x, partner.y, partner.z) < 9.0:
@@ -243,6 +255,14 @@ def offspring(mob, partner, server):
     child = MobEntity(server.get_next_entity_id(), mob.x, mob.y, mob.z, mob.mob_type)
     if mob.mob_type == "sheep":
         child.color = _mixed(mob.color, partner.color)
+    elif mob.mob_type == "rabbit":
+        child.coat = rabbit.child_coat(mob, partner, server)
+    elif mob.mob_type == "wolf":                    # Wolf.getBreedOffspring
+        child.coat = _rng.choice((mob.coat, partner.coat))
+        if mob.tame:
+            child.tame, child.owner, child.collar = True, mob.owner, _rng.choice((mob.collar, partner.collar))
+            child.attributes.set_base("generic.max_health", wolf.TAME_HEALTH)
+            child.set_health(wolf.TAME_HEALTH)
     set_age(child, BABY_AGE)
     return child
 
@@ -369,6 +389,11 @@ async def run_events(server) -> None:
             if mob.alive and mob.health > 0:
                 from .monsters import burn
                 await burn(mob, server, *values)
+        elif kind == "bite":
+            if mob.alive and mob.health > 0:
+                await wolf.bite(mob, *values, server)
+        elif kind == "carrots":
+            await rabbit.eat_carrots(mob, server, *values)
         elif kind.startswith("arrow_"):
             from .arrows import run_event
             await run_event(server, kind, mob, *values)

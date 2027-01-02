@@ -3,10 +3,10 @@
 #
 # NaturalSpawner of vanilla 1.21.1, for the mobs the server has:
 #   * which mob spawns comes from the biome (world/data/biome_spawns.json: weights and group sizes). A pick that
-#     PyMC does not have yet (witch, rabbit, ...) spawns nothing, so the shares of the others stay right;
+#     PyMC does not have yet (witch, fox, ...) spawns nothing, so the shares of the others stay right;
 #   * monsters try a random height between the bottom of the world and the surface, so they also spawn in caves.
 #     They need block light 0 and, by chance, a sky light of 0 to 7; never in peaceful;
-#   * animals spawn on grass in light 9 or more;
+#   * animals spawn on grass (some also on snow, sand, ...) in light 9 or more;
 #   * groups walk up to 5 blocks per step from the first position, at most 4 mobs per attempt;
 #   * not within 24 blocks of a player or of the world spawn, nor further than 128 from every player;
 #   * caps: 70 monsters and 10 animals per 289 chunks around the players, and per player nearby;
@@ -32,7 +32,9 @@ from .blocks import AIR, GRASS_BLOCK
 
 HOSTILE = ("zombie", "skeleton", "creeper", "spider", "husk", "stray", "bogged", "zombie_villager", "slime",
            "enderman")
-PASSIVE = ("pig", "cow", "sheep", "chicken")
+PASSIVE = ("pig", "cow", "sheep", "chicken", "rabbit", "wolf")
+# block tags rabbits_spawnable_on and wolves_spawnable_on, next to the grass block
+OWN_GROUND = {"rabbit": ("snow", "snow_block", "sand"), "wolf": ("snow", "snow_block", "coarse_dirt", "podzol")}
 CATEGORIES = {"hostile": "monster", "passive": "creature"}
 
 SPAWN_INTERVAL = 10         # ticks between spawn cycles
@@ -41,7 +43,7 @@ ATTEMPTS = {"hostile": 144, "passive": 6}       # tries per player and cycle, ea
 MIN_DISTANCE = 24.0         # no spawns closer than this to any player
 CHUNK_RADIUS = 8            # chunks around a player that count and spawn mobs
 FULL_AREA = 17 * 17         # the chunks a cap is for
-MAX_CLUSTER = 4             # Mob.getMaxSpawnClusterSize
+MAX_CLUSTER = 4             # Mob.getMaxSpawnClusterSize; wolves: 8
 HOSTILE_CAP = 70
 PASSIVE_CAP = 10
 DESPAWN_FAR = 128.0         # removed at once beyond this
@@ -75,7 +77,7 @@ def finalize_spawn(mob, rng=random, group: dict | None = None, server=None) -> N
     """Mob.finalizeSpawn, for mobs that do not come from breeding or saved data. ``group`` is shared by the mobs
     of one group."""
     group = {} if group is None else group
-    animals.finalize_spawn(mob, rng, group)
+    animals.finalize_spawn(mob, rng, group, server)
     monsters.finalize_spawn(mob, rng, group, server)
 
 
@@ -121,13 +123,20 @@ def _can_stand_on(state: int) -> bool:
     return state not in _bad_places()[1] and is_face_sturdy(state, "up")
 
 
+@cache
+def _grounds(mob_type: str) -> frozenset[int]:
+    from .chunk_io import STATE_ID_TO_BLOCK
+    names = {"minecraft:" + name for name in ("grass_block", *OWN_GROUND.get(mob_type, ()))}
+    return frozenset({GRASS_BLOCK} | {state for state, (name, _) in STATE_ID_TO_BLOCK.items() if name in names})
+
+
 def can_spawn(category: str, mob_type: str, feet: int | None, head: int | None, ground: int | None) -> bool:
     """Whether the blocks at a position allow a mob of this kind (the light is a separate check)."""
     if mob_type not in (HOSTILE if category == "hostile" else PASSIVE):
         return False
     if ground is None or not _empty(feet) or not _empty(head) or not _can_stand_on(ground):
         return False
-    return category == "hostile" or ground == GRASS_BLOCK
+    return category == "hostile" or ground in _grounds(mob_type)
 
 
 def _fits(server, x: int, y: int, z: int, mob_type: str) -> bool:
@@ -269,6 +278,8 @@ class _Cycle:
         y = _surface(chunk, x0, z0)
         if category == "hostile":
             y = rng.randint(-64, y)
+        elif _empty(server.get_block_at(x0, y - 1, z0)):
+            y -= 1                                  # in the grass or the thin snow, not above it
         if not -63 <= y < 319 or not _passable(chunk[y + 64][z0 & 15][x0 & 15]):
             return 0
         spawned = 0
@@ -301,7 +312,7 @@ class _Cycle:
                 finalize_spawn(mob, rng, group, server)
                 caps.add(category, x >> 4, z >> 4)
                 spawned += 1
-                if spawned >= MAX_CLUSTER:
+                if spawned >= (8 if kind == "wolf" else MAX_CLUSTER):
                     return spawned
         return spawned
 

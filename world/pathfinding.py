@@ -23,7 +23,7 @@ from .mob_physics import JUMP, SINKS, STEP, collisions, width_of
 # PathType.getMalus: what a step there costs, negative: never
 COSTS = (-1, 0, 0, 0, 0, -1, 0, -1, -1, 8, 8, 0, -1, 8, 16, 8, -1, 0, -1, -1, 4, -1, 8, 0, 0, 0)
 _ANIMAL = {DANGER_FIRE: 16, DAMAGE_FIRE: -1}
-_OWN_COSTS = {"chicken": _ANIMAL | {WATER: 0}, "enderman": {WATER: -1}}
+_OWN_COSTS = {"chicken": _ANIMAL | {WATER: 0}, "enderman": {WATER: -1}, "wolf": _ANIMAL | {DANGER_POWDER_SNOW: -1}}
 # getPathTypeStatic: what the block below makes of an open one
 _ABOVE = {OPEN: OPEN, WATER: OPEN, LAVA: OPEN, WALKABLE: OPEN, DAMAGE_FIRE: DAMAGE_FIRE, DAMAGE_OTHER: DAMAGE_OTHER,
           STICKY_HONEY: STICKY_HONEY, POWDER_SNOW: DANGER_POWDER_SNOW, DAMAGE_CAUTIOUS: DAMAGE_CAUTIOUS,
@@ -141,6 +141,8 @@ class _Search:
         self.wide, self.high = math.floor(self.width + 1.0), math.floor(self.height + 1.0)
         self.floats = mob.mob_type not in SINKS
         own = _OWN_COSTS.get(mob.mob_type, _ANIMAL if mob.animal is not None else None)
+        if mob.follows:                             # FollowOwnerGoal
+            own = own | {WATER: 0}
         self.costs = COSTS if own is None else tuple(own.get(k, cost) for k, cost in enumerate(COSTS))
         self.found = self.steps = self.goal = None
         self.nodes: dict = {}
@@ -381,7 +383,7 @@ class _Search:
 
 def _max_fall(mob, server) -> int:
     """Mob.getMaxFallDistance: how far down it goes on its way; further when it has a target and is healthy"""
-    if mob.target_username is None:
+    if mob.target_username is None and mob.prey is None:
         return 3
     if mob.mob_type == "creeper":
         return 3 + int(mob.health - 1.0)
@@ -509,7 +511,7 @@ def follow(mob, speed: float) -> bool:
         mob.vx = mob.vz = 0.0
         return False
     if nav.check_at is None or mob.age_ticks - nav.check_at > 100:          # doStuckDetection
-        if nav.check_at is not None and mob.distance_squared_to(*nav.check_from) < (speed * 25.0) ** 2:
+        if nav.check_at is not None and mob.distance_squared_to(*nav.check_from) < (min(speed, 0.1) * 25.0) ** 2:
             nav.points, nav.index, nav.reached, nav.wait, nav.search = [], 0, False, 20, None
             mob.vx = mob.vz = 0.0
             return False
@@ -519,6 +521,11 @@ def follow(mob, speed: float) -> bool:
     distance = math.hypot(dx, dz)
     if distance < 1.0e-4:
         mob.vx = mob.vz = 0.0
+    elif mob.mob_type == "rabbit" and not mob.in_water:
+        from .rabbit import hop
+        mob.yaw = math.degrees(math.atan2(-dx, dz))
+        hop(mob, dx / distance, dz / distance, speed, ground - mob.y)
+        return True
     else:
         pace = min(distance, speed * (0.2 if mob.in_water else 1.0))
         mob.vx, mob.vz = dx / distance * pace, dz / distance * pace
@@ -580,6 +587,6 @@ def stroll(mob, server) -> None:
         else:
             mob.target_x = None
         nav.stroll_to = None if mob.target_x is None else (mob.target_x, mob.target_z)
-    if mob.target_x is None or not follow(mob, min(0.12, float(mob.profile.get("speed", 0.05)))):
+    if mob.target_x is None or not follow(mob, min(0.2, float(mob.profile.get("speed", 0.05)))):
         mob.target_x = mob.target_y = mob.target_z = None
         nav.stop()

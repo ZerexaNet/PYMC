@@ -122,7 +122,13 @@ async def burn(mob, server, damage_type: str = "minecraft:on_fire") -> None:
 # ---------------------------------------------------------------- hits
 
 def was_hurt(mob, server, attacker) -> None:
-    """What a mob does when it lost health and lives. ``attacker``: a player or None."""
+    """What a mob does when it lost health and lives. ``attacker``: a player, a mob or None."""
+    if getattr(mob, "mob_type", None) == "wolf":
+        from .wolf import hurt
+        hurt(mob, server, attacker)
+        return
+    if not hasattr(attacker, "inventory_obj"):
+        attacker = None
     if getattr(mob, "animal", None) is not None:
         mob.panic_ticks = 40                        # LivingEntity.getLastDamageSource forgets it after 40 ticks
     elif getattr(mob, "mob_type", None) == "enderman":

@@ -34,9 +34,9 @@ async def _consume(conn, server, hand: int) -> None:
 async def interact(conn, server, mob, hand: int) -> bool:
     """True when the click did something."""
     stack = _held(conn, hand)
-    if stack is None or mob.health <= 0:
+    if mob.health <= 0 or (stack is None and mob.mob_type != "wolf"):
         return False
-    done = await _use(conn, server, mob, hand, stack)
+    done = await (_use_on_wolf if mob.mob_type == "wolf" else _use)(conn, server, mob, hand, stack)
     if done:
         from world.vibrations import post
         post(server, "entity_interact", (mob.x, mob.y, mob.z), conn)
@@ -65,6 +65,38 @@ async def _use(conn, server, mob, hand: int, stack) -> bool:
     if mob.mob_type == "sheep":
         return await _dye(conn, server, mob, hand, stack)
     return False
+
+
+async def _use_on_wolf(conn, server, mob, hand: int, stack) -> bool:
+    """Wolf.mobInteract, without the armor"""
+    from world import wolf
+    from world.food import food_of
+    from world.workstations import dye_color
+    item = stack.item_id if stack is not None else ""
+    owned = wolf.is_owner(mob, conn)
+    if not mob.tame:
+        if item == "minecraft:bone" and mob.anger_ticks <= 0:
+            await _consume(conn, server, hand)
+            wolf.try_to_tame(mob, conn, server)
+            await _swing(conn, server, hand)
+            return True
+        return stack is not None and await _use(conn, server, mob, hand, stack)
+    if stack is not None:
+        if animals.is_food(mob, item) and mob.health < mob.max_health:
+            await _consume(conn, server, hand)
+            mob.set_health(mob.health + 2.0 * (food_of(item) or {}).get("nutrition", 0.5))
+            return True
+        color = dye_color(item)
+        if color is not None and owned and color != mob.collar:
+            mob.collar = color
+            await _consume(conn, server, hand)
+            await _swing(conn, server, hand)
+            return True
+        if await _use(conn, server, mob, hand, stack):
+            return True
+    if owned:
+        wolf.toggle_sitting(mob)
+    return owned
 
 
 async def _swing(conn, server, hand: int) -> None:

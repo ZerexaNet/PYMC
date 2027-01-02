@@ -170,7 +170,10 @@ async def _handle_interact(conn: Connection, payload: bytes, server):
         await _damage_player(victim, get_attack_damage(conn, strength, critical),
                              f"player:{conn.username}", server)
         if victim.health + getattr(victim, "absorption", 0.0) < before:
+            from world.wolf import owner_fights, owner_hurt
             add_exhaustion(conn, EXHAUSTION_ATTACK)
+            owner_hurt(server, victim, conn)
+            owner_fights(server, conn, victim)
         # 击退: Set Entity Velocity 发给被攻击的玩家本人
         from protocol.data_types import write_varint, write_short
         from protocol.packet_map import get_clientbound_packet
@@ -300,11 +303,14 @@ def damage_mob(server, entity, amount: float, source=None, damage_type: str | No
     entity.health = max(0.0, entity.health - (float(amount) - absorbed))
     entity.metadata["health"] = entity.health
     entity.in_love = 0                              # Animal.actuallyHurt
+    if hasattr(source, "inventory_obj"):
+        from world.wolf import owner_fights
+        owner_fights(server, source, entity)
     from world.monsters import was_hurt
     from world.vibrations import post
     post(server, "entity_damage", (entity.x, entity.y, entity.z), entity)
     if entity.health > 0:
-        was_hurt(entity, server, source if hasattr(source, "inventory_obj") else None)
+        was_hurt(entity, server, source)
         return False
     post(server, "entity_die", (entity.x, entity.y, entity.z), entity)
 
@@ -355,6 +361,8 @@ def damage_mob(server, entity, amount: float, source=None, damage_type: str | No
     # 经验球
     xp_range = profile.get("xp", (0, 0)) if getattr(entity, "age", 0) >= 0 else None
     xp = _rng.randint(xp_range[0], xp_range[1]) if xp_range else 0
+    if getattr(source, "mob_type", None) == "wolf" and not source.tame:
+        xp = 0                          # a dog counts as its owner, a wild wolf as nobody
     if xp > 0 and equipped:
         from world.mob_equipment import experience
         xp += experience(entity)

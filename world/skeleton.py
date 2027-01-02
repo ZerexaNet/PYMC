@@ -8,6 +8,7 @@ import random
 
 from . import hunting
 from .enderman import PLAYER_EYES
+from .fleeing import avoid, mobs_by_type, nearest_seen
 from .mob_equipment import OFF, holds_bow, item
 
 EYE_HEIGHT = 1.74
@@ -19,6 +20,10 @@ _rng = random.Random()
 
 
 def goals(mob, server) -> bool:
+    speed = float(mob.profile["speed"])
+    if avoid(mob, server, _wolf_near, speed, speed * 1.2):
+        _stop(mob)
+        return True
     if not holds_bow(mob):
         mob.aiming, mob.draw_ticks = False, None
         return hunting.goals(mob, server)
@@ -65,6 +70,11 @@ def goals(mob, server) -> bool:
         if mob.shot_wait <= 0 and mob.see_time >= -hunting.FORGET_TICKS:
             mob.draw_ticks = 0
     return True
+
+
+def _wolf_near(mob, server):
+    wolves = mobs_by_type(server).get("wolf")
+    return nearest_seen(mob, wolves, 6.0, server, 3.0) if wolves else None
 
 
 def _stop(mob) -> None:

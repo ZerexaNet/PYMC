@@ -4,7 +4,8 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from . import animals, enderman, hunting, mob_equipment, mob_physics, monsters, pathfinding, skeleton, slime
+from . import (animals, enderman, hunting, mob_equipment, mob_physics, monsters, pathfinding, rabbit, skeleton, slime,
+               wolf)
 from .blocks import AIR, WATER, LAVA, FIRE, SOUL_FIRE, POWDER_SNOW, POWDER_SNOW_CAULDRON
 
 
@@ -107,12 +108,19 @@ MOB_PROFILES["enderman"] = {
     "category": "hostile", "health": 40.0, "speed": 0.098, "follow_range": 64.0, "attack_damage": 7.0,
     "attack_range": 1.7, "attack_interval": 20, "height": 2.9, "wander_interval": 120, "neutral": True,
     "drops": [("minecraft:ender_pearl", 0, 1)], "xp": (5, 5)}
+MOB_PROFILES["rabbit"] = {                         # world/rabbit.py: the speed of a slow hop
+    "category": "passive", "health": 3.0, "speed": 0.07, "wander_interval": 120, "look_range": 10.0, "height": 0.5,
+    "drops": [("minecraft:rabbit_hide", 0, 1), ("minecraft:rabbit", 0, 1)], "xp": (1, 3)}
+MOB_PROFILES["wolf"] = {
+    "category": "passive", "health": 8.0, "speed": 0.19, "wander_interval": 120, "look_range": 8.0, "height": 0.85,
+    "follow_range": 16.0, "attack_damage": 4.0, "drops": [], "xp": (1, 3)}
 MOB_PROFILES["husk"] = MOB_PROFILES["zombie_villager"] = MOB_PROFILES["zombie"]
 MOB_PROFILES["stray"] = MOB_PROFILES["skeleton"]
 MOB_PROFILES["bogged"] = MOB_PROFILES["skeleton"] | {"health": 16.0}
 
 
-_OWN_AI = ({"slime": slime.goals, "enderman": enderman.goals, "creeper": hunting.goals, "spider": hunting.goals}
+_OWN_AI = ({"slime": slime.goals, "enderman": enderman.goals, "creeper": hunting.goals, "spider": hunting.goals,
+            "rabbit": rabbit.goals, "wolf": wolf.goals}
            | dict.fromkeys(monsters.ZOMBIES, hunting.goals) | dict.fromkeys(monsters.SKELETONS, skeleton.goals))
 
 
@@ -298,6 +306,17 @@ class MobEntity(Entity):
         self.see_time, self.shot_wait, self.strafe_time = 0, -1, -1
         self.strafe_left = self.strafe_back = False
         self.nav = pathfinding.Navigation()
+        self.flees_from = self.flees_to = None      # world/fleeing.py
+        # rabbits and wolves: what the fur looks like
+        self.coat = {"rabbit": "brown", "wolf": "pale"}.get(mob_type)
+        self.hop_speed = self.hop_power = 0.0
+        self.hop_wait, self.raid_wait, self.raid_ticks = 0, random.randrange(400), 0
+        self.more_carrots, self.field = 0, None
+        self.tame, self.owner = False, None         # the owner's UUID
+        self.sitting = self.sits = False            # told to, does so
+        self.collar, self.interested, self.wet, self.follows = "red", False, False, False
+        self.anger_ticks, self.angry_at = 0, None
+        self.prey, self.prey_why = None, 99         # a player or a mob
         self.in_water = self.hit_wall = False
         self.support = None                         # the block it stands on: mob_physics.move
         self.strolling = False                      # the native AI walks it to target_x, target_z
@@ -330,6 +349,16 @@ class MobEntity(Entity):
             self.set_health(self.max_health)
         self.absorption = min(self.absorption, values.value("generic.max_absorption"))
         self.refresh_profile()
+
+    def own_data(self) -> tuple:
+        """Entity data only this kind has: (index, serializer, value)"""
+        if self.mob_type == "rabbit":
+            return ((17, "int", rabbit.COATS[self.coat]),)
+        if self.mob_type == "wolf":
+            return ((17, "byte", (1 if self.sits else 0) | (4 if self.tame else 0)), (18, "uuid", self.owner),
+                    (19, "bool", self.interested), (20, "dye", self.collar), (21, "int", self.anger_ticks),
+                    (22, "wolf_variant", self.coat))
+        return ()
 
     def refresh_profile(self) -> None:
         """The values the AI and the physics use: from the attributes and the age."""
