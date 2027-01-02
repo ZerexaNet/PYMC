@@ -24,7 +24,7 @@ from .mob_physics import JUMP, SINKS, collisions, step_of, width_of
 COSTS = (-1, 0, 0, 0, 0, -1, 0, -1, -1, 8, 8, 0, -1, 8, 16, 8, -1, 0, -1, -1, 4, -1, 8, 0, 0, 0)
 _ANIMAL = {DANGER_FIRE: 16, DAMAGE_FIRE: -1}
 _OWN_COSTS = {"chicken": _ANIMAL | {WATER: 0}, "enderman": {WATER: -1}, "wolf": _ANIMAL | {DANGER_POWDER_SNOW: -1},
-              "goat": _ANIMAL | {DANGER_POWDER_SNOW: -1}}
+              "goat": _ANIMAL | {DANGER_POWDER_SNOW: -1}, "fox": _ANIMAL | {DANGER_OTHER: 0, DAMAGE_OTHER: 0}}
 # getPathTypeStatic: what the block below makes of an open one
 _ABOVE = {OPEN: OPEN, WATER: OPEN, LAVA: OPEN, WALKABLE: OPEN, DAMAGE_FIRE: DAMAGE_FIRE, DAMAGE_OTHER: DAMAGE_OTHER,
           STICKY_HONEY: STICKY_HONEY, POWDER_SNOW: DANGER_POWDER_SNOW, DAMAGE_CAUTIOUS: DAMAGE_CAUTIOUS,

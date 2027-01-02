@@ -15,7 +15,7 @@ _COATS = {"taiga": "pale", "snowy_taiga": "ashen", "old_growth_pine_taiga": "bla
           **dict.fromkeys(("savanna", "savanna_plateau", "windswept_savanna"), "spotted"),
           **dict.fromkeys(("badlands", "eroded_badlands", "wooded_badlands"), "striped")}
 COATS = frozenset(_COATS.values())
-PREY = ("sheep", "rabbit")                          # and foxes, baby turtles
+PREY = ("sheep", "rabbit", "fox")                   # and baby turtles
 SKELETONS = ("skeleton", "stray", "bogged")
 TAME_HEALTH, WILD_HEALTH = 40.0, 8.0
 EVENT_SMOKE, EVENT_HEARTS, EVENT_SHAKE = 6, 7, 8
@@ -89,6 +89,9 @@ def can_mate(mob, other) -> bool:
 def owner_hurt(server, player, attacker) -> None:
     """OwnerHurtByTargetGoal: somebody hit this player"""
     _call_dogs(server, player, attacker, OWNER_HURT)
+    if attacker is not None and attacker is not player:
+        from .fox import friend_hurt
+        friend_hurt(server, player, attacker)
 
 
 def owner_fights(server, player, target) -> None:
